@@ -193,7 +193,7 @@ organization's policy rather than weakening the client configuration.
 ## Logout behavior
 
 go-pkceflow discovers Entra's `end_session_endpoint` and sends the browser
-there with an ID token hint, state, and `post_logout_redirect_uri`. Entra
+there with an ID token hint, `client_id`, state, and `post_logout_redirect_uri`. Entra
 requires the post-logout URI to match a redirect URI registered for the
 application, which is why the `/logout-callback` URI above appears in the same
 public-client list.

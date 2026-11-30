@@ -251,7 +251,7 @@ func (c *Client) doRPLogout(
 		return
 	}
 
-	logoutURL, err := buildLogoutURL(endSessionEndpoint, idToken, postLogoutURI, state)
+	logoutURL, err := buildLogoutURL(endSessionEndpoint, idToken, c.config.ClientID, postLogoutURI, state)
 	if err != nil {
 		c.logger.Warn("failed to build logout URL", "error", err)
 		return
@@ -297,7 +297,14 @@ func (c *Client) doRPLogout(
 }
 
 // buildLogoutURL constructs the RP-Initiated Logout URL.
-func buildLogoutURL(endpoint, idToken, postLogoutRedirectURI, state string) (string, error) {
+//
+// client_id is sent alongside id_token_hint (RP-Initiated Logout 1.0 section 2).
+// The hint is often no longer a live token by the time Logout runs: grace can
+// reach logout after the ID token expired, a refused session keeps its ID token
+// only so Claims can still name the user, and revocation has already ended the
+// provider session the hint names. client_id gives the provider a way to
+// validate post_logout_redirect_uri that does not depend on the hint.
+func buildLogoutURL(endpoint, idToken, clientID, postLogoutRedirectURI, state string) (string, error) {
 	u, err := url.Parse(endpoint)
 	if err != nil {
 		return "", fmt.Errorf("pkceflow: invalid end_session_endpoint: %w", err)
@@ -305,6 +312,7 @@ func buildLogoutURL(endpoint, idToken, postLogoutRedirectURI, state string) (str
 
 	q := u.Query()
 	q.Set("id_token_hint", idToken)
+	q.Set("client_id", clientID)
 	q.Set("state", state)
 	if postLogoutRedirectURI != "" {
 		q.Set("post_logout_redirect_uri", postLogoutRedirectURI)

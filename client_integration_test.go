@@ -422,6 +422,9 @@ func TestLogout_UsesLogoutFlowHandler(t *testing.T) {
 	if q.Get("id_token_hint") == "" {
 		t.Error("logout URL missing id_token_hint")
 	}
+	if got := q.Get("client_id"); got != "test-app" {
+		t.Errorf("client_id = %q, want %q", got, "test-app")
+	}
 
 	if !emitter.HasEvent(pkceflow.EventLoggedOut) {
 		t.Error("EventLoggedOut not emitted")
