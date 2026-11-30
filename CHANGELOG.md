@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.9.0-beta.12] - 2026-11-30
+
 ### Changed
 - `ErrFlowCancelled` now carries the context cause that ended the flow, so
   callers can tell a login that ran out of time
@@ -296,7 +298,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Documentation: architecture, how-it-works, IdP setup guides, mobile
   deep-linking guide.
 
-[Unreleased]: https://github.com/GyldendalDigital/go-pkceflow/compare/v0.9.0-beta.11...HEAD
+[Unreleased]: https://github.com/GyldendalDigital/go-pkceflow/compare/v0.9.0-beta.12...HEAD
+[v0.9.0-beta.12]: https://github.com/GyldendalDigital/go-pkceflow/compare/v0.9.0-beta.11...v0.9.0-beta.12
 [v0.9.0-beta.11]: https://github.com/GyldendalDigital/go-pkceflow/compare/v0.9.0-beta.10...v0.9.0-beta.11
 [v0.9.0-beta.10]: https://github.com/GyldendalDigital/go-pkceflow/compare/v0.9.0-beta.9...v0.9.0-beta.10
 [v0.9.0-beta.9]: https://github.com/GyldendalDigital/go-pkceflow/compare/v0.9.0-beta.8...v0.9.0-beta.9
