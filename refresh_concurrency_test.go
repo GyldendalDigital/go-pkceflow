@@ -2,8 +2,6 @@ package pkceflow
 
 import (
 	"context"
-	"encoding/base64"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -1479,55 +1477,5 @@ func TestOrphanedAttemptForReplacedGenerationDoesNotBlock(t *testing.T) {
 	}
 	if result.state.AccessToken != "access-2" {
 		t.Fatalf("access token = %q, want access-2 from the current generation's own request", result.state.AccessToken)
-	}
-}
-
-// The provider has answered and rotated, but the attempt's own deadline passes
-// while the refreshed ID token's signing keys are fetched, as on the first
-// refresh after a restart. Nothing was found wrong with the token, so this is
-// an unknown outcome, not a session-integrity failure.
-func TestDeadlineDuringIDTokenVerificationIsInconclusive(t *testing.T) {
-	jwks := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-r.Context().Done():
-		case <-time.After(time.Second):
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"keys":[]}`)
-	}))
-	t.Cleanup(jwks.Close)
-
-	client, snapshot, endpoint := newRefreshConcurrencyClient(t, nil, nil)
-	const issuer = "https://issuer.example"
-	enc := base64.RawURLEncoding.EncodeToString
-	endpoint.idToken = enc([]byte(`{"alg":"RS256","kid":"k1","typ":"JWT"}`)) + "." +
-		enc([]byte(fmt.Sprintf(
-			`{"iss":%q,"aud":"test-client","sub":"user","exp":%d,"iat":%d}`,
-			issuer, time.Now().Add(time.Hour).Unix(), time.Now().Unix(),
-		))) + "." + enc([]byte("not-a-signature"))
-	endpoint.unblock()
-	client.verifier = oidc.NewVerifier(
-		issuer,
-		oidc.NewRemoteKeySet(context.Background(), jwks.URL),
-		&oidc.Config{ClientID: "test-client"},
-	)
-	client.refreshAttemptTimeout = 100 * time.Millisecond
-
-	_, err := client.refresh(context.Background(), &snapshot)
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("refresh error = %v, want the attempt's deadline", err)
-	}
-	if isSessionIntegrityError(err) {
-		t.Fatalf("refresh error = %v, want no session-integrity failure", err)
-	}
-	client.mu.Lock()
-	integrity := client.refreshIntegrityBlockedLocked()
-	inconclusive := client.refreshInconclusiveLocked(client.stateRevision)
-	client.mu.Unlock()
-	if integrity {
-		t.Fatal("generation is integrity-blocked after its own deadline cut verification short")
-	}
-	if !inconclusive {
-		t.Fatal("generation is not marked inconclusive after verification was cut short")
 	}
 }

@@ -347,12 +347,16 @@ such a loss is not marked inconclusive, so it keeps grace only until the next
 attempt. That attempt presents the spent token, receives `invalid_grant`, and
 ends the session.
 
-A session-integrity failure fails closed in memory and is not persisted. It also
-covers a refreshed ID token that cannot be verified because the provider's
-signing keys could not be fetched; only a fetch cut short by the attempt's own
-deadline counts as inconclusive instead. After a restart the stored state is
-evaluated again. On a provider that rotates refresh tokens, the stored token was
-already spent before verification failed, so the next refresh is refused.
+A session-integrity failure fails closed in memory and is not persisted. After a
+restart the stored state is evaluated again. On a provider that rotates refresh
+tokens, the stored token was already spent before verification failed, so the
+next refresh is refused.
+
+A refreshed ID token that cannot be verified because the provider's signing keys
+could not be fetched is not a session-integrity failure. The refresh succeeds:
+its access and refresh tokens are committed and persisted, the new ID token is
+discarded unread, and the previous ID token and its claims are kept until a later
+refresh returns one that verifies.
 
 ## Concurrent Login and Logout
 
