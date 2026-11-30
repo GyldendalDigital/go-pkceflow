@@ -347,7 +347,14 @@ func (c *Client) Init(ctx context.Context) error {
 	}
 	defer c.finishInitOperation(operation)
 
-	provider, err := oidc.NewProvider(c.httpContext(operation.ctx), c.config.IssuerURL)
+	discoveryCtx := c.httpContext(operation.ctx)
+	provider, err := oidc.NewProvider(discoveryCtx, c.config.IssuerURL)
+	if err != nil {
+		return c.wrapInitError(c.completeInitFailure(operation, err))
+	}
+	verifier, err := newIDTokenVerifier(
+		discoveryCtx, provider, c.config.IssuerURL, c.config.ClientID,
+	)
 	if err != nil {
 		return c.wrapInitError(c.completeInitFailure(operation, err))
 	}
@@ -363,7 +370,7 @@ func (c *Client) Init(ctx context.Context) error {
 	endpoint.AuthStyle = oauth2.AuthStyleInParams
 	snapshot := initSnapshot{
 		provider: provider,
-		verifier: provider.Verifier(&oidc.Config{ClientID: c.config.ClientID}),
+		verifier: verifier,
 		oauth2: &oauth2.Config{
 			ClientID:    c.config.ClientID,
 			Endpoint:    endpoint,

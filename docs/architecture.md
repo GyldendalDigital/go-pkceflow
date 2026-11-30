@@ -173,6 +173,16 @@ token is retained. If a refresh includes one, it is verified and must keep the
 same non-empty `sub` claim. Access tokens are never decoded because they are
 opaque to clients per RFC 6750.
 
+If the provider's signing keys cannot be fetched to verify a refreshed ID token,
+that token is discarded unread and the previously verified one is retained,
+while the refreshed access and refresh tokens are committed. They are
+authenticated by TLS to the token endpoint, not by the ID token, and claims are
+never taken from a token that was not verified. If the keys are fetched and the
+signature matches none of them, the refresh still fails closed. go-oidc's
+`IDTokenVerifier.Verify` flattens the key set's error, so the verifier Init
+commits is built like `provider.Verifier` but over a key set that records a
+key-fetch failure before the error is flattened.
+
 ## Auth Flow (PKCE S256)
 
 1. Client generates PKCE verifier + S256 challenge
@@ -306,7 +316,10 @@ additional TokenPersistence implementation without changing the core API.
 - Redirect URIs: loopback on desktop; claimed HTTPS is preferred on mobile,
   with registered private-use schemes supported at weaker interception
   resistance
-- Refreshed ID tokens are verified and cannot silently change the session subject
+- A refreshed ID token is used only once verified, and cannot silently change
+  the session subject. A refresh that omits its ID token, or whose ID token
+  cannot be checked because the signing keys are unavailable, keeps the previous
+  one; its access and refresh tokens rest on TLS to the token endpoint
 - Logout makes a best-effort RFC 7009 revocation of the refresh token when the
   provider advertises an endpoint, so a copy of the token store taken before
   logout stops being redeemable. Already-issued access tokens are unaffected and

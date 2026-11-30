@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
 )
 
@@ -458,65 +459,9 @@ func (c *Client) performRefresh(
 	if idToken == "" {
 		idToken = snapshot.IDToken
 	} else {
-		verified, err := c.verifyIDToken(ctx, verifier, idToken)
-		if err != nil && ctx.Err() != nil {
-			// The attempt's own deadline (or a newer generation) cut
-			// verification short, for instance while fetching signing keys.
-			// Nothing was found wrong with the token, so this is not a
-			// session-integrity failure: report the attempt's context error,
-			// which finishRefreshAttempt treats as an unknown outcome. go-oidc
-			// flattens the fetch error, so the context is the only reliable
-			// signal.
-			state, refreshErr := c.refreshFailure(
-				revision,
-				fmt.Errorf(
-					"pkceflow: token refresh did not finish verifying the refreshed ID token: %w",
-					ctx.Err(),
-				),
-			)
-			return state, false, refreshErr
-		}
+		idToken, err = c.refreshedIDToken(ctx, verifier, snapshot, idToken)
 		if err != nil {
-			state, refreshErr := c.refreshFailure(
-				revision,
-				newSessionIntegrityError("refreshed ID token validation failed", err),
-			)
-			return state, false, refreshErr
-		}
-		if verified.Subject == "" {
-			state, refreshErr := c.refreshFailure(
-				revision,
-				newSessionIntegrityError("refreshed ID token subject is empty", nil),
-			)
-			return state, false, refreshErr
-		}
-		if snapshot.IDToken == "" {
-			state, refreshErr := c.refreshFailure(
-				revision,
-				newSessionIntegrityError("current ID token unavailable during refresh", nil),
-			)
-			return state, false, refreshErr
-		}
-		claims, err := DecodeIDToken(snapshot.IDToken)
-		if err != nil {
-			state, refreshErr := c.refreshFailure(
-				revision,
-				newSessionIntegrityError("current ID token claims unavailable during refresh", err),
-			)
-			return state, false, refreshErr
-		}
-		if claims.Subject == "" {
-			state, refreshErr := c.refreshFailure(
-				revision,
-				newSessionIntegrityError("current ID token subject is empty during refresh", nil),
-			)
-			return state, false, refreshErr
-		}
-		if verified.Subject != claims.Subject {
-			state, refreshErr := c.refreshFailure(
-				revision,
-				newSessionIntegrityError("refreshed ID token subject changed", nil),
-			)
+			state, refreshErr := c.refreshFailure(revision, err)
 			return state, false, refreshErr
 		}
 	}
@@ -552,6 +497,79 @@ func (c *Client) performRefresh(
 		c.logPersistenceSaveFailure()
 	}
 	return newState, shouldDrain, nil
+}
+
+// refreshedIDToken verifies the ID token a refresh returned and reports the ID
+// token the refreshed state should carry. Every error it returns is a
+// session-integrity failure.
+//
+// When the provider's signing keys cannot be fetched, the refreshed ID token
+// cannot be checked, but nothing was found wrong with it either. It is then
+// discarded unread and the previously verified ID token is kept, so the rotated
+// access and refresh tokens can still be committed. Those are authenticated by
+// TLS to the token endpoint, not by the ID token, as they are when a provider
+// omits id_token, and claims are never taken from a token that was not
+// verified. The next refresh verifies its ID token normally. This covers the
+// attempt's deadline, or a newer generation, ending the fetch: as on the first
+// refresh after a restart, when the key cache is empty, the fetch may simply
+// not finish in time. It also covers a signature that fails against a cached
+// key, since go-oidc then fetches the keys again before deciding.
+//
+// If keys are fetched and the signature matches none of them, or a claim check
+// fails, the session still ends. So does a key-fetch failure when the previous
+// ID token is missing or does not name a subject, the same checks a verified
+// refresh applies to it.
+func (c *Client) refreshedIDToken(
+	ctx context.Context,
+	verifier *oidc.IDTokenVerifier,
+	snapshot *TokenState,
+	raw string,
+) (string, error) {
+	verifyCtx, keyFetch := withKeyFetchProbe(ctx)
+	verified, err := c.verifyIDToken(verifyCtx, verifier, raw)
+	if err != nil && keyFetch.err == nil {
+		return "", newSessionIntegrityError("refreshed ID token validation failed", err)
+	}
+	if err != nil {
+		if _, err := currentIDTokenSubject(snapshot); err != nil {
+			return "", err
+		}
+		// Logged whether or not this attempt goes on to commit: a newer
+		// generation may have replaced it meanwhile.
+		c.logger.Warn(
+			"could not fetch the provider's signing keys; discarding the "+
+				"refreshed ID token unverified",
+			"error", keyFetch.err,
+		)
+		return snapshot.IDToken, nil
+	}
+	if verified.Subject == "" {
+		return "", newSessionIntegrityError("refreshed ID token subject is empty", nil)
+	}
+	subject, err := currentIDTokenSubject(snapshot)
+	if err != nil {
+		return "", err
+	}
+	if verified.Subject != subject {
+		return "", newSessionIntegrityError("refreshed ID token subject changed", nil)
+	}
+	return raw, nil
+}
+
+// currentIDTokenSubject reads the subject of the ID token the refresh started
+// from. Every error it returns is a session-integrity failure.
+func currentIDTokenSubject(snapshot *TokenState) (string, error) {
+	if snapshot.IDToken == "" {
+		return "", newSessionIntegrityError("current ID token unavailable during refresh", nil)
+	}
+	claims, err := DecodeIDToken(snapshot.IDToken)
+	if err != nil {
+		return "", newSessionIntegrityError("current ID token claims unavailable during refresh", err)
+	}
+	if claims.Subject == "" {
+		return "", newSessionIntegrityError("current ID token subject is empty during refresh", nil)
+	}
+	return claims.Subject, nil
 }
 
 // refreshFailure suppresses stale failures from a refresh request that was

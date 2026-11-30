@@ -158,7 +158,9 @@ previously verified one. If the provider returns a new ID token, it is verified
 and must have the same non-empty `sub` claim as the current session. A changed
 or unverifiable identity fails closed and bypasses grace mode. A provider that
 refuses the refresh token with `invalid_grant` likewise ends grace, while a
-refused client registration does not.
+refused client registration does not. If the provider's JWKS cannot be fetched
+to check a refreshed ID token, that token is discarded and the previous one
+kept, while the refreshed access and refresh tokens are still used.
 
 Access tokens are opaque to go-pkceflow. Their audience, format, and API
 authorization rules belong to the provider and resource server.

@@ -41,11 +41,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   attempt for a token generation that has since been replaced, and that nobody
   waits for, is stopped rather than allowed to delay a refresh of the current
   generation.
-- A refreshed ID token whose verification is cut short by the refresh attempt's
-  own deadline, for example while fetching the provider's signing keys, is no
-  longer reported as a session-integrity failure that ends the session at once.
-  Nothing was found wrong with the token, so the outcome is treated as unknown
-  and grace is kept. Verification that completes and fails still fails closed.
+- A refresh whose new ID token cannot be verified because the provider's
+  signing keys could not be fetched no longer ends the session (#111). That
+  covers a key endpoint that fails or cannot be reached, and a fetch cut short
+  by the refresh attempt's own deadline. Keys are fetched on the first refresh
+  after every start, because the key cache starts empty, and after the provider
+  rotates its signing keys. Previously the failure counted as a
+  session-integrity failure and the rotated access and refresh tokens were
+  discarded; on a provider that rotates refresh tokens, the stored token was
+  already spent, so the session also ended after a restart. Now the rotated
+  tokens are committed and persisted, the new ID token is discarded unread, and
+  the previously verified ID token and its claims are kept until a later refresh
+  returns one that verifies. If the keys are fetched and the signature matches
+  none of them, or a claim check fails, the session still ends, and so it does
+  when the previous ID token is missing or names no subject.
 - RP-Initiated Logout now sends `client_id` alongside `id_token_hint` (#102),
   as RP-Initiated Logout 1.0 allows. The hint is often no longer a live token
   when `Logout` runs: grace can reach logout after the ID token expired, a
