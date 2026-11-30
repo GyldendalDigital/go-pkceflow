@@ -156,11 +156,15 @@ Login must return a signed ID token whose:
 During refresh, the provider may omit `id_token`; go-pkceflow then retains the
 previously verified one. If the provider returns a new ID token, it is verified
 and must have the same non-empty `sub` claim as the current session. A changed
-or unverifiable identity fails closed and bypasses grace mode. A provider that
-refuses the refresh token with `invalid_grant` likewise ends grace, while a
-refused client registration does not. If the provider's JWKS cannot be fetched
-to check a refreshed ID token, that token is discarded and the previous one
-kept, while the refreshed access and refresh tokens are still used.
+identity, or an ID token that fails verification against the provider's keys,
+fails closed and bypasses grace mode. A provider that refuses the refresh token
+with `invalid_grant` likewise ends grace, while a refused client registration
+does not.
+
+Failing to fetch the provider's JWKS is different: nothing is known to be wrong
+with the token, only that it could not be checked. The refreshed ID token is
+then discarded unread and the previous one kept, while the refreshed access and
+refresh tokens are still used. The next refresh verifies its ID token normally.
 
 Access tokens are opaque to go-pkceflow. Their audience, format, and API
 authorization rules belong to the provider and resource server.

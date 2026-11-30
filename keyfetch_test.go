@@ -350,6 +350,81 @@ func TestNewIDTokenVerifierUnderIssuerOverride(t *testing.T) {
 	}
 }
 
+// When discovery lists only algorithms go-oidc cannot verify, such as HS256,
+// go-oidc drops them all when it builds the provider and provider.Verifier falls
+// back to RS256, the one algorithm OIDC requires. newIDTokenVerifier must do
+// the same, not reject every token. Accepting RS256 there admits nothing
+// unsigned: the token must still verify against a key the provider publishes.
+// This pins the parity, so a go-oidc release that changes its own default
+// shows up here.
+func TestNewIDTokenVerifierMatchesProviderVerifierWithoutSupportedAlgorithms(t *testing.T) {
+	signingKey := generateKeyFetchTestKey(t)
+	jwks := initTestJWKS(t, &signingKey.PublicKey, "k1")
+
+	mux := http.NewServeMux()
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"issuer":                                server.URL,
+			"authorization_endpoint":                server.URL + "/authorize",
+			"token_endpoint":                        server.URL + "/token",
+			"jwks_uri":                              server.URL + "/jwks",
+			"id_token_signing_alg_values_supported": []string{"HS256", "none"},
+		})
+	})
+	mux.HandleFunc("/jwks", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(jwks)
+	})
+
+	provider, err := oidc.NewProvider(context.Background(), server.URL)
+	if err != nil {
+		t.Fatalf("NewProvider: %v", err)
+	}
+	ours, err := newIDTokenVerifier(context.Background(), provider, server.URL, "test-client")
+	if err != nil {
+		t.Fatalf("newIDTokenVerifier: %v", err)
+	}
+	theirs := provider.Verifier(&oidc.Config{ClientID: "test-client"})
+
+	signer, err := jose.NewSigner(
+		jose.SigningKey{Algorithm: jose.RS256, Key: signingKey},
+		(&jose.SignerOptions{}).WithType("JWT").WithHeader("kid", "k1"),
+	)
+	if err != nil {
+		t.Fatalf("new signer: %v", err)
+	}
+	claims, err := json.Marshal(map[string]any{
+		"iss": server.URL,
+		"sub": "test-user",
+		"aud": "test-client",
+		"exp": time.Now().Add(time.Hour).Unix(),
+		"iat": time.Now().Unix(),
+	})
+	if err != nil {
+		t.Fatalf("marshal claims: %v", err)
+	}
+	signed, err := signer.Sign(claims)
+	if err != nil {
+		t.Fatalf("sign: %v", err)
+	}
+	rawIDToken, err := signed.CompactSerialize()
+	if err != nil {
+		t.Fatalf("serialize: %v", err)
+	}
+
+	_, oursErr := ours.Verify(context.Background(), rawIDToken)
+	_, theirsErr := theirs.Verify(context.Background(), rawIDToken)
+	if (oursErr == nil) != (theirsErr == nil) {
+		t.Fatalf("newIDTokenVerifier error = %v, provider.Verifier error = %v; want the same outcome", oursErr, theirsErr)
+	}
+	if theirsErr != nil {
+		t.Fatalf("provider.Verifier rejected an RS256 token under an HS256-only discovery: %v; go-oidc's default changed", theirsErr)
+	}
+}
+
 // The provider has answered and rotated, but the attempt's own deadline passes
 // while the refreshed ID token's signing keys are fetched, as on the first
 // refresh after a restart, when the key cache is empty. Nothing was found wrong
