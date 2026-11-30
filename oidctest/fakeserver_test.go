@@ -447,6 +447,51 @@ func TestFakeIDP_StrictMode_RejectsUnregisteredRedirectURI(t *testing.T) {
 	}
 }
 
+func TestFakeIDP_EndSessionClientID(t *testing.T) {
+	idp := NewFakeIDP(t)
+	client := &http.Client{CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	const postLogout = "http://127.0.0.1:9000/logout-callback"
+
+	tests := []struct {
+		name       string
+		clientID   string
+		wantStatus int
+	}{
+		{name: "matching client_id redirects", clientID: "test-client", wantStatus: http.StatusFound},
+		{name: "no client_id redirects", clientID: "", wantStatus: http.StatusFound},
+		{name: "other client_id is rejected", clientID: "other-client", wantStatus: http.StatusBadRequest},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			q := url.Values{
+				"id_token_hint":            {"hint"},
+				"post_logout_redirect_uri": {postLogout},
+				"state":                    {"s"},
+			}
+			if tt.clientID != "" {
+				q.Set("client_id", tt.clientID)
+			}
+			resp, err := client.Get(idp.IssuerURL() + "/end_session?" + q.Encode())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+
+			if resp.StatusCode != tt.wantStatus {
+				t.Fatalf("status = %d, want %d", resp.StatusCode, tt.wantStatus)
+			}
+			if tt.wantStatus != http.StatusFound {
+				return
+			}
+			if got := resp.Header.Get("Location"); got != postLogout+"?state=s" {
+				t.Errorf("Location = %q, want %q", got, postLogout+"?state=s")
+			}
+		})
+	}
+}
+
 func TestFakeIDP_StrictMode_CodeExpiry(t *testing.T) {
 	now := time.Now()
 	clock := func() time.Time { return now }

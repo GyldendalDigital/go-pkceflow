@@ -34,6 +34,10 @@ import (
 //
 // Use WithLenientMode() to disable all strict checks (legacy behavior).
 //
+// In either mode, the authorization and end_session endpoints reject a
+// client_id other than the configured one. end_session still accepts a request
+// that omits client_id.
+//
 // Refresh tokens rotate by default: each successful refresh issues a new
 // refresh token and invalidates the presented one. They expire WithRefreshTTL
 // after the sign-in that started the session, and a rotated token keeps that
@@ -1085,7 +1089,16 @@ func (s *FakeIDPServer) handleJWKS(w http.ResponseWriter, _ *http.Request) {
 // handleEndSession simulates RP-Initiated Logout.
 // Redirects to post_logout_redirect_uri if provided, echoing back the state
 // parameter as required by OIDC RP-Initiated Logout 1.0.
+//
+// A client_id, when present, must name the configured client. Section 2 of the
+// spec requires the OP to check that it matches the client the id_token_hint
+// was issued to, and the fake serves a single client. A request without
+// client_id is still accepted.
 func (s *FakeIDPServer) handleEndSession(w http.ResponseWriter, r *http.Request) {
+	if clientID := r.URL.Query().Get("client_id"); clientID != "" && clientID != s.clientID {
+		http.Error(w, "invalid client_id", http.StatusBadRequest)
+		return
+	}
 	postLogoutURI := r.URL.Query().Get("post_logout_redirect_uri")
 	if postLogoutURI != "" {
 		if state := r.URL.Query().Get("state"); state != "" {

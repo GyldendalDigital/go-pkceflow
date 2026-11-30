@@ -163,6 +163,11 @@ from the login redirect URI. go-pkceflow supports configuring a distinct logout
 callback path, and correlates the logout round-trip with a `state` value just
 like login.
 
+The logout request names the session with the ID token as `id_token_hint`, and
+also sends the app's `client_id`. By the time a user logs out, that ID token has
+often expired, or the session it names has already ended, so `client_id` gives
+the IdP a way to check the post-logout redirect URI that does not depend on it.
+
 Browser logout is not the same as token revocation, so go-pkceflow does both.
 It clears its in-memory state and asks the configured persistence backend to
 delete its copy; a deletion failure is logged because browser/local logout

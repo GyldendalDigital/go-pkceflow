@@ -89,6 +89,9 @@ type smokeBrowser struct {
 	// the end_session leg is only observable from in here.
 	logoutCallback string
 	logoutErr      error
+	// logoutClientID is the client_id the logout request carried, so gate 2
+	// proves the request shape it validated.
+	logoutClientID string
 }
 
 func newSmokeBrowser(t *testing.T, cfg *smokeConfig) *smokeBrowser {
@@ -150,6 +153,9 @@ func (b *smokeBrowser) StartAuthFlow(_ context.Context, authURL string) (string,
 }
 
 func (b *smokeBrowser) StartLogoutFlow(_ context.Context, logoutURL string) (string, error) {
+	if parsed, err := url.Parse(logoutURL); err == nil {
+		b.logoutClientID = parsed.Query().Get("client_id")
+	}
 	resp, err := b.client.Get(logoutURL)
 	if err != nil {
 		b.logoutErr = err
@@ -245,7 +251,11 @@ func TestKeycloakRevokesRefreshTokenOnLogout(t *testing.T) {
 	t.Logf("gate 1 ok: token rejected after logout (status %d, %s)", status, body)
 
 	// Gate 2: revocation destroyed the session that id_token_hint names, so
-	// confirm end_session still honoured post_logout_redirect_uri.
+	// confirm end_session still honoured post_logout_redirect_uri. The request
+	// carries client_id alongside the hint (#102).
+	if flow.logoutClientID != cfg.clientID {
+		t.Fatalf("logout request carried client_id %q, want %q", flow.logoutClientID, cfg.clientID)
+	}
 	if flow.logoutErr != nil {
 		t.Fatalf("end_session did not honour post_logout_redirect_uri after revocation: %v", flow.logoutErr)
 	}
@@ -259,7 +269,7 @@ func TestKeycloakRevokesRefreshTokenOnLogout(t *testing.T) {
 	if parsed.Query().Get("state") == "" {
 		t.Fatalf("logout callback carried no state parameter: %q", flow.logoutCallback)
 	}
-	t.Log("gate 2 ok: end_session honoured post_logout_redirect_uri, with state")
+	t.Log("gate 2 ok: end_session honoured post_logout_redirect_uri, with state, given client_id alongside id_token_hint")
 }
 
 func redeemSmokeToken(t *testing.T, cfg *smokeConfig, refreshToken string) (status int, body string) {

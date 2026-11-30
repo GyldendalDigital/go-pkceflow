@@ -46,6 +46,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer reported as a session-integrity failure that ends the session at once.
   Nothing was found wrong with the token, so the outcome is treated as unknown
   and grace is kept. Verification that completes and fails still fails closed.
+- RP-Initiated Logout now sends `client_id` alongside `id_token_hint` (#102),
+  as RP-Initiated Logout 1.0 allows. The hint is often no longer a live token
+  when `Logout` runs: grace can reach logout after the ID token expired, a
+  refused session keeps its ID token only so `Claims` can still name the user,
+  and revocation runs first and ends the session the hint names. `client_id`
+  gives the provider a way to validate `post_logout_redirect_uri` that does not
+  depend on the hint. Validated against Keycloak 26.0.8 with the revocation
+  smoke test, which now asserts the parameter is sent.
+- `oidctest`: `end_session` rejects a `client_id` other than the configured
+  client with 400, in strict and lenient mode, since RP-Initiated Logout 1.0
+  requires the provider to check it against the client the hint was issued to.
+  A request without `client_id` is still accepted.
 
 ### Fixed
 - Session timing no longer drifts while the computer sleeps. Go timers, and

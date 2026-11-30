@@ -9,6 +9,7 @@ func TestBuildLogoutURL(t *testing.T) {
 	raw, err := buildLogoutURL(
 		"https://idp.example.com/logout",
 		"id-token-abc",
+		"test-app",
 		"http://127.0.0.1:9000/callback",
 		"state-xyz",
 	)
@@ -25,6 +26,9 @@ func TestBuildLogoutURL(t *testing.T) {
 	if got := q.Get("id_token_hint"); got != "id-token-abc" {
 		t.Errorf("id_token_hint = %q, want %q", got, "id-token-abc")
 	}
+	if got := q.Get("client_id"); got != "test-app" {
+		t.Errorf("client_id = %q, want %q", got, "test-app")
+	}
 	if got := q.Get("state"); got != "state-xyz" {
 		t.Errorf("state = %q, want %q", got, "state-xyz")
 	}
@@ -34,7 +38,7 @@ func TestBuildLogoutURL(t *testing.T) {
 }
 
 func TestBuildLogoutURL_OmitsEmptyRedirect(t *testing.T) {
-	raw, err := buildLogoutURL("https://idp.example.com/logout", "id-token-abc", "", "state-xyz")
+	raw, err := buildLogoutURL("https://idp.example.com/logout", "id-token-abc", "test-app", "", "state-xyz")
 	if err != nil {
 		t.Fatalf("buildLogoutURL: %v", err)
 	}
@@ -51,10 +55,13 @@ func TestBuildLogoutURL_OmitsEmptyRedirect(t *testing.T) {
 	if q.Get("state") != "state-xyz" {
 		t.Error("state should always be present")
 	}
+	if q.Get("client_id") != "test-app" {
+		t.Error("client_id should always be present")
+	}
 }
 
 func TestBuildLogoutURL_InvalidEndpoint(t *testing.T) {
-	if _, err := buildLogoutURL("http://%zz", "id", "", "s"); err == nil {
+	if _, err := buildLogoutURL("http://%zz", "id", "c", "", "s"); err == nil {
 		t.Fatal("expected error for invalid endpoint")
 	}
 }

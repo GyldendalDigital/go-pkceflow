@@ -165,7 +165,8 @@ Two things about this pairing are worth knowing, both validated live against
   token is rejected with `invalid_grant: Offline user session not found`.
 - Revoking before the browser round trip ends the Keycloak session that the
   following `id_token_hint` names, and `end_session` still honours
-  `post_logout_redirect_uri` and echoes `state` afterwards.
+  `post_logout_redirect_uri` and echoes `state` afterwards, given the
+  `client_id` go-pkceflow sends alongside the hint.
 
 Neither is guaranteed across versions or realm configurations, and the fake IdP
 cannot prove either, so both are covered by a skip-by-default smoke test rather

@@ -103,7 +103,10 @@ association and deliver callbacks to the handler.
 
 RP-Initiated Logout may use a separate allow-list. If you configure a distinct
 post-logout URI with `SetLogoutPath` or `SetLogoutURI`, register that URI in the
-provider's logout settings too.
+provider's logout settings too. The logout request sends `client_id` alongside
+`id_token_hint`, as RP-Initiated Logout 1.0 allows, so a provider can validate
+the post-logout URI even when the ID token has expired or its session has
+already ended.
 
 ## 4. Configure scopes and refresh tokens
 
