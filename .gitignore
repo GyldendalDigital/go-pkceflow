@@ -1,6 +1,7 @@
-# Agent session contexts and agent definitions (local workflow, not committed)
+# Agent session contexts, agent definitions and agent worktrees (local workflow, not committed)
 .agent-sessions/
 .github/agents/
+.claude/worktrees/
 
 # Binaries
 *.exe
