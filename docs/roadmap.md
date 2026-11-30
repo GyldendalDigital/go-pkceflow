@@ -121,7 +121,7 @@ use `mobileflow` when their native layer or framework supplies launch URLs.
   lifecycle findings. First triage round landed in `v0.9.0-beta.11`: grace no
   longer survives an authoritative refusal, ID token `azp` is validated, the
   refresh token is revoked on logout, and the wrapper can supply an HTTP client.
-  `v0.9.0-beta.12` hardens refresh durability: a refresh that has started is no
+  `v0.9.1-beta.1` hardens refresh durability: a refresh that has started is no
   longer abandoned when its callers stop waiting, and a failure to fetch the
   provider's signing keys no longer ends the session. Session deadlines also
   follow the wall clock across sleep.
