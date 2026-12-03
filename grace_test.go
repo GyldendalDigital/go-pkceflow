@@ -262,9 +262,8 @@ func TestCredentialRefusalAfterInconclusiveAttemptKeepsGrace(t *testing.T) {
 	client, state := newGraceClientForEndpoint(t, server.URL, emitter)
 	client.refreshAttemptTimeout = 50 * time.Millisecond
 
-	// The first attempt gets no answer before its own deadline. That is the one
-	// way a presented token's outcome stays unknown: a caller giving up no
-	// longer abandons the request.
+	// The first attempt gets no answer before its own deadline, after the
+	// request was written, so the presented token's outcome stays unknown.
 	if token := client.AccessToken(context.Background()); token != state.AccessToken {
 		t.Fatalf("AccessToken after the deadline = %q, want the grace token %q", token, state.AccessToken)
 	}

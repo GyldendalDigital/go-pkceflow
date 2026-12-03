@@ -321,14 +321,27 @@ Two cases are deliberately treated as inconclusive rather than authoritative,
 because a provider that rotates refresh tokens answers `invalid_grant` for a
 merely superseded token:
 
-- a refresh that never learned the provider's answer: it ran out of its
-  two-minute deadline, or failed without an OAuth error code (such as a dropped
-  connection or a gateway's 5xx page) after every caller had stopped waiting;
+- a refresh that never learned the provider's answer: its request may have
+  reached the provider, and no OAuth error code came back. Once the request has
+  been written, a client timeout, a dropped connection, a gateway's 5xx page and
+  the attempt's two-minute deadline all count, whether or not a caller was still
+  waiting;
 - a stored state holding a demonstrably newer refresh token.
 
 Both keep grace. The token generation is parked as for `invalid_client`: it is
 not refreshed again, and the supervisor emits `oidcauth:session-expired` at
 grace end, or at once if grace has already run out.
+
+A refresh that never left the client is not inconclusive. When no connection
+could be made (offline, a DNS failure, a refused connection, a failed TLS
+handshake, a connection attempt cut short by a timeout), the token was not
+presented, so a later `invalid_grant` is authoritative. go-pkceflow tells the
+two apart with `net/http/httptrace`, and trusts the trace only when the request
+goes through net/http's own `Transport`, which is the default. With any other
+transport passed with `WithHTTPClient`, including one that wraps
+`http.Transport`, a failed request counts as possibly sent unless it failed with
+a dial or DNS error. Behind such a transport, a connection attempt cut short by
+a timeout therefore keeps grace for a later refusal.
 
 A refresh that has been sent is not abandoned when its caller cancels, or when
 the refresh loop is paused or stopped (including mobile backgrounding). The
@@ -338,14 +351,6 @@ For a refresh that never learned the answer, grace lasts only for the current
 process: the mark that makes the refusal inconclusive is held in memory, and the
 spent refresh token stays stored. After a restart, that token is presented again
 and its refusal ends the session.
-
-On a provider that rotates refresh tokens, a refresh can also spend the stored
-token without the app learning the new one. This happens when the request
-reaches the provider but the response is lost to a timeout, a dropped
-connection, or a gateway error. While a caller is still waiting for the attempt,
-such a loss is not marked inconclusive, so it keeps grace only until the next
-attempt. That attempt presents the spent token, receives `invalid_grant`, and
-ends the session.
 
 A session-integrity failure fails closed in memory and is not persisted. After a
 restart the stored state is evaluated again. On a provider that rotates refresh

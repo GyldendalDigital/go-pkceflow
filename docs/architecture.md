@@ -249,17 +249,21 @@ not, which let a revoked account regain a grace window on every launch.
 `oidcauth:session-expired` is emitted with the state commit, so it does not
 depend on a running supervisor. A refusal is treated as inconclusive, and grace
 is kept, when an earlier attempt for the same generation never learned the
-provider's answer (it ran out of its deadline, or failed without an OAuth error
-code after every caller had stopped waiting), or when stored state holds a
+provider's answer (its request may have reached the provider, and no OAuth
+error code came back), or when stored state holds a
 demonstrably newer refresh token; both indicate refresh-token rotation rather
 than revocation. An inconclusive refusal is handled like a refused client
 registration above: nothing is committed, the generation parks, and the
 supervisor emits the event at grace end, so that event is deferred while the
 loop is stopped. For an attempt that never learned the answer, grace lasts only
 for the current process: the mark lives in memory, so after a restart the stored
-token is presented again and its refusal is authoritative. A response lost while
-a caller is still waiting (a client timeout, a dropped connection, a gateway
-error after the provider processed the request) is not marked at all.
+token is presented again and its refusal is authoritative. Whether the request
+may have reached the provider is read from `net/http/httptrace`. An attempt
+counts as never sent only when no request headers were written and either
+net/http's own `Transport` asked for a connection, or the error is a dial or DNS
+failure. An unreachable provider therefore does not soften a later refusal. Any
+other `RoundTripper`, including a wrapper around `http.Transport`, may fire some
+hooks and not others, so it is judged by the error type alone and fails safe.
 
 A refresh attempt is detached from its callers. Once started, it runs until the
 provider answers or its own deadline (two minutes) passes, even if every caller

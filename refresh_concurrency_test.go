@@ -568,7 +568,7 @@ func TestRefreshTerminalDispositionPrecedesAttemptAdmission(t *testing.T) {
 				t.Fatal("first refresh did not create the active attempt")
 			}
 
-			client.finishRefreshAttempt(attempt, &TokenState{}, tt.err)
+			client.finishRefreshAttempt(attempt, &TokenState{}, tt.err, false)
 			if client.refreshSchedule.disposition != tt.wantBlock {
 				t.Fatalf(
 					"terminal disposition = %d, want %d",
