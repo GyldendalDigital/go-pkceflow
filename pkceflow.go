@@ -76,10 +76,9 @@ type refreshLoopSchedule struct {
 	eventEmitted   bool
 
 	// inconclusive records that an attempt for this generation failed after
-	// the request went out without learning the provider's answer: it ran out
-	// of its deadline, or failed after every caller had stopped waiting. A
-	// later credential refusal for the same generation is then ambiguous and
-	// must not be treated as an authoritative revocation.
+	// its request may have reached the provider, without an OAuth error code
+	// coming back. A later credential refusal for the same generation is then
+	// ambiguous and must not be treated as an authoritative revocation.
 	inconclusive bool
 }
 
