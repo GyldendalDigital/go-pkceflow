@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- Bumped `github.com/go-jose/go-jose/v4` from v4.1.4 to v4.1.9. This picks up
+  the fixes for GHSA-mgcc-cww5-fp2q (denial of service when parsing a JWK Set
+  that contains RSA keys), GHSA-vvm8-gf78-28g4 (panic in JSON parsing),
+  GHSA-4w3g-jfj2-cw2q (panic in CBC-HMAC processing), and the advisories
+  fixed in go-jose v4.1.7. go-pkceflow parses the provider's JWK Set on every
+  key fetch, so the RSA-key fix applies to it directly. The Go floor is
+  unchanged.
+
+  Since go-jose v4.1.6, an RSA key with a modulus over 4096 bits is rejected.
+  If a provider's JWK Set contains such a key and the key advertises a
+  supported `alg` (or none), go-oidc fails to load the whole set. A login then
+  fails, and a refresh is treated as a key-fetch failure: the rotated tokens
+  and the previous ID token are kept. Common providers use 2048-bit keys, and
+  4096-bit keys still work. An application that must accept larger keys can
+  raise `jose.MaxRSAModulusBits` before the first key fetch.
+
 ## [v0.9.1-beta.1] - 2026-11-30
 
 ### Changed

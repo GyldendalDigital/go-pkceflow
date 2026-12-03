@@ -8,6 +8,7 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -115,6 +116,16 @@ func TestKeyFetchClassification(t *testing.T) {
 			wantErr:          true,
 			wantFetchFailure: true,
 		},
+		{
+			// go-jose v4.1.6 and later reject an RSA modulus over 4096 bits,
+			// and go-oidc then fails to load the whole set, even though the
+			// token's own key is valid. The CHANGELOG documents this.
+			name:             "key set holds an RSA key over 4096 bits",
+			status:           http.StatusOK,
+			jwks:             oversizeRSAJWKS(t, &signingKey.PublicKey, "k1"),
+			wantErr:          true,
+			wantFetchFailure: true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -141,6 +152,22 @@ func TestKeyFetchClassification(t *testing.T) {
 			}
 		})
 	}
+}
+
+// oversizeRSAJWKS returns a key set holding the valid signing key and a second
+// RS256 key whose modulus is one bit over go-jose's 4096-bit default cap. The
+// oversize modulus is not a real key; only its length matters.
+func oversizeRSAJWKS(t *testing.T, publicKey *rsa.PublicKey, keyID string) []byte {
+	t.Helper()
+	oversize := new(big.Int).SetBit(big.NewInt(1), 4096, 1)
+	encode := func(n *big.Int) string { return base64.RawURLEncoding.EncodeToString(n.Bytes()) }
+	exponent := encode(big.NewInt(int64(publicKey.E)))
+	return marshalInitTestJSON(t, struct {
+		Keys []initTestJSONWebKey `json:"keys"`
+	}{Keys: []initTestJSONWebKey{
+		{KeyType: "RSA", KeyID: keyID, Use: "sig", Algorithm: "RS256", Modulus: encode(publicKey.N), Exponent: exponent},
+		{KeyType: "RSA", KeyID: "oversize", Use: "sig", Algorithm: "RS256", Modulus: encode(oversize), Exponent: exponent},
+	}})
 }
 
 // A signature that fails against a cached key makes go-oidc fetch the keys
