@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -551,9 +550,10 @@ func (p *requestSendProbe) mayHaveBeenSent(err error) bool {
 }
 
 // transportReportsWrites reports whether oauth2 will send a request made with
-// ctx through net/http's own Transport, choosing the client as oauth2 does.
-// HTTP/3 is excluded: in Go 1.27 net/http hands an HTTP/3 request to a
-// connection that does not fire WroteHeaders.
+// ctx through net/http's own Transport, choosing the client as oauth2 does, and
+// whether that Transport speaks only HTTP/1.1 and HTTP/2. HTTP/3 is excluded:
+// in Go 1.27 net/http hands an HTTP/3 request to a connection that does not
+// fire WroteHeaders.
 func transportReportsWrites(ctx context.Context) bool {
 	client, _ := ctx.Value(oauth2.HTTPClient).(*http.Client)
 	if client == nil {
@@ -567,7 +567,18 @@ func transportReportsWrites(ctx context.Context) bool {
 	if !ok {
 		return false
 	}
-	return transport.Protocols == nil || !strings.Contains(transport.Protocols.String(), "HTTP3")
+	return transport.Protocols == nil || onlyKnownProtocols(*transport.Protocols)
+}
+
+// onlyKnownProtocols reports whether p enables nothing beyond HTTP/1.1 and
+// HTTP/2. Go has no exported accessor for HTTP/3, so p is rebuilt from the
+// exported ones: any other protocol, HTTP/3 included, makes the copy differ.
+func onlyKnownProtocols(p http.Protocols) bool {
+	var known http.Protocols
+	known.SetHTTP1(p.HTTP1())
+	known.SetHTTP2(p.HTTP2())
+	known.SetUnencryptedHTTP2(p.UnencryptedHTTP2())
+	return known == p
 }
 
 // isDialFailure reports whether err shows that no connection to the provider

@@ -11,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/oauth2"
 )
 
 // A refresh is inconclusive when its request may have reached the provider and
@@ -394,4 +396,54 @@ func resetConnection(w http.ResponseWriter) {
 		_ = tcp.SetLinger(0)
 	}
 	_ = conn.Close()
+}
+
+// The trace is trusted only for net/http's own Transport, found the way oauth2
+// finds the client. An explicit HTTP/1.1 and HTTP/2 protocol set keeps it
+// trusted.
+func TestTransportReportsWrites(t *testing.T) {
+	withProtocols := func(set func(*http.Protocols)) *http.Client {
+		var protocols http.Protocols
+		set(&protocols)
+		return &http.Client{Transport: &http.Transport{Protocols: &protocols}}
+	}
+	tests := []struct {
+		name   string
+		client *http.Client
+		want   bool
+	}{
+		{name: "no client on the context uses the default transport", want: true},
+		{name: "client without a transport", client: &http.Client{}, want: true},
+		{name: "net/http Transport", client: freshHTTPClient(), want: true},
+		{
+			name: "HTTP/1.1 and HTTP/2",
+			client: withProtocols(func(p *http.Protocols) {
+				p.SetHTTP1(true)
+				p.SetHTTP2(true)
+			}),
+			want: true,
+		},
+		{
+			name:   "unencrypted HTTP/2",
+			client: withProtocols(func(p *http.Protocols) { p.SetUnencryptedHTTP2(true) }),
+			want:   true,
+		},
+		{
+			name: "wrapper around net/http Transport",
+			client: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return http.DefaultTransport.RoundTrip(r)
+			})},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			if tt.client != nil {
+				ctx = context.WithValue(ctx, oauth2.HTTPClient, tt.client)
+			}
+			if got := transportReportsWrites(ctx); got != tt.want {
+				t.Fatalf("transportReportsWrites = %v, want %v", got, tt.want)
+			}
+		})
+	}
 }
