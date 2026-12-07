@@ -601,17 +601,42 @@ func (c *Client) clearRefreshInFlight(revision uint64) {
 	unmarked := c.state
 	c.mu.Unlock()
 
+	// Rewrite the store only while it still holds this generation marked.
+	// Anything else was written by another Client sharing it after the marker
+	// was saved: a newer generation, which this Save would destroy; no session,
+	// which it would restore; or this generation already saved unmarked. As
+	// for saving the marker, a Load failure is no evidence of any of these,
+	// so the Save goes ahead.
+	if persisted, err := c.store.Load(); err == nil &&
+		(!persisted.RefreshInFlight || !sameGeneration(&persisted, &unmarked)) {
+		c.mu.Lock()
+		c.refreshScheduleLocked(revision).inFlightSaved = false
+		c.mu.Unlock()
+		c.stateCommitMu.Unlock()
+		return
+	}
+
 	saveErr := c.store.Save(unmarked)
 	if saveErr == nil {
 		c.mu.Lock()
 		c.refreshScheduleLocked(revision).inFlightSaved = false
 		c.mu.Unlock()
 	}
+	// A failed Save leaves the marker on disk. The persistence retry saves the
+	// generation again from memory, which never carries the marker.
+	c.recordPersistenceSaveResult(revision, saveErr, c.now())
 	c.stateCommitMu.Unlock()
 
 	if saveErr != nil {
-		c.logger.Warn("could not clear the refresh marker after a session-integrity failure")
+		c.logPersistenceSaveFailure()
 	}
+}
+
+// sameGeneration reports whether persisted state holds the generation held in
+// memory: the same refresh token, authenticated at the same instant.
+func sameGeneration(persisted, held *TokenState) bool {
+	return persisted.RefreshToken == held.RefreshToken &&
+		persisted.LastAuthAt.Equal(held.LastAuthAt)
 }
 
 // refreshInFlightSaveError reports a refresh that was not sent because the

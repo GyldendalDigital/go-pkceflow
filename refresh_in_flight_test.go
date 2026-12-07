@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // The stored state is marked in flight before the refresh token is sent, and
@@ -396,30 +397,62 @@ func TestRestoredInFlightMarkerIsNotSavedAgain(t *testing.T) {
 	}
 }
 
-// clearRefreshInFlight rewrites only a generation this Client marked, and only
-// while it is current; anything else may be another Client's newer token.
+// clearRefreshInFlight rewrites only a generation this Client marked, only
+// while it is current, and only while the store still holds it marked; anything
+// else may be another Client's newer token or a session it ended.
 func TestClearRefreshInFlightTouchesOnlyItsOwnMarker(t *testing.T) {
+	marked := func(held TokenState) TokenState {
+		held.RefreshInFlight = true
+		return held
+	}
 	tests := []struct {
 		name      string
-		marked    bool
+		notMarked bool
 		replaced  bool
+		// onDisk is what the store holds when the clear runs.
+		onDisk    func(held TokenState) TokenState
 		wantSaved bool
 	}{
-		{name: "marked by this Client", marked: true, wantSaved: true},
-		{name: "not marked by this Client"},
-		{name: "generation replaced", marked: true, replaced: true},
+		{name: "marked by this Client", onDisk: marked, wantSaved: true},
+		{name: "not marked by this Client", notMarked: true, onDisk: marked},
+		{name: "generation replaced", replaced: true, onDisk: marked},
+		{name: "another Client rotated the tokens", onDisk: func(held TokenState) TokenState {
+			held.RefreshToken = "refresh-other"
+			held.LastAuthAt = held.LastAuthAt.Add(time.Minute)
+			held.RefreshInFlight = true
+			return held
+		}},
+		// A coarse clock, as on Windows, can give two generations one LastAuthAt.
+		{name: "another Client rotated within the same clock tick", onDisk: func(held TokenState) TokenState {
+			held.RefreshToken = "refresh-other"
+			held.RefreshInFlight = true
+			return held
+		}},
+		{name: "another Client refreshed without rotation", onDisk: func(held TokenState) TokenState {
+			held.AccessToken = "access-other"
+			held.LastAuthAt = held.LastAuthAt.Add(time.Minute)
+			held.RefreshInFlight = true
+			return held
+		}},
+		{name: "another Client removed the session", onDisk: func(TokenState) TokenState {
+			return TokenState{}
+		}},
+		{name: "already saved unmarked", onDisk: func(held TokenState) TokenState {
+			return held
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			client, state := newGraceClientForEndpoint(t, "http://unused.invalid/token", &recordingTestEmitter{})
-			onDisk := state
-			onDisk.RefreshInFlight = true
-			if err := client.store.Save(onDisk); err != nil {
+			store := &countingSaveStore{}
+			onDisk := tt.onDisk(state)
+			if err := store.memoryStore.Save(onDisk); err != nil {
 				t.Fatalf("seed store: %v", err)
 			}
+			client.store = store
 			client.mu.Lock()
 			revision := client.stateRevision
-			client.refreshScheduleLocked(revision).inFlightSaved = tt.marked
+			client.refreshScheduleLocked(revision).inFlightSaved = !tt.notMarked
 			if tt.replaced {
 				// The newer generation is marked too, so only the revision
 				// tells the two apart.
@@ -432,13 +465,79 @@ func TestClearRefreshInFlightTouchesOnlyItsOwnMarker(t *testing.T) {
 
 			client.clearRefreshInFlight(revision)
 
-			stored, _ := client.store.Load()
-			if saved := !stored.RefreshInFlight; saved != tt.wantSaved {
+			stored, _ := store.Load()
+			if saved := store.saves.Load() > 0; saved != tt.wantSaved {
 				t.Fatalf("store rewritten = %v, want %v (stored %+v)", saved, tt.wantSaved, stored)
 			}
-			if tt.wantSaved && stored != state {
-				t.Fatalf("stored state = %+v, want %+v", stored, state)
+			want := onDisk
+			if tt.wantSaved {
+				want = state
+			}
+			if stored != want {
+				t.Fatalf("stored state = %+v, want %+v", stored, want)
 			}
 		})
+	}
+}
+
+// As for saving the marker, a store that cannot be read is no evidence that
+// another Client moved on, so the marker is still cleared.
+func TestClearRefreshInFlightSavesWhenStoreCannotBeRead(t *testing.T) {
+	client, state := newGraceClientForEndpoint(t, "http://unused.invalid/token", &recordingTestEmitter{})
+	store := &loadFailingStore{}
+	onDisk := state
+	onDisk.RefreshInFlight = true
+	if err := store.Save(onDisk); err != nil {
+		t.Fatalf("seed store: %v", err)
+	}
+	client.store = store
+	client.mu.Lock()
+	revision := client.stateRevision
+	client.refreshScheduleLocked(revision).inFlightSaved = true
+	client.mu.Unlock()
+
+	client.clearRefreshInFlight(revision)
+
+	if stored, _ := store.memoryStore.Load(); stored != state {
+		t.Fatalf("stored state = %+v, want the generation unmarked %+v", stored, state)
+	}
+}
+
+// A failed Save of the cleared marker leaves it on disk, so a restart would
+// keep grace for a session that failed closed. The persistence retry clears it.
+func TestClearRefreshInFlightRetriesAFailedSave(t *testing.T) {
+	client, state := newGraceClientForEndpoint(t, "http://unused.invalid/token", &recordingTestEmitter{})
+	store := &graceFailingSaveStore{}
+	onDisk := state
+	onDisk.RefreshInFlight = true
+	if err := store.Save(onDisk); err != nil {
+		t.Fatalf("seed store: %v", err)
+	}
+	client.store = store
+	client.mu.Lock()
+	revision := client.stateRevision
+	client.refreshScheduleLocked(revision).inFlightSaved = true
+	client.mu.Unlock()
+
+	store.failing.Store(true)
+	client.clearRefreshInFlight(revision)
+	if stored, _ := store.Load(); !stored.RefreshInFlight {
+		t.Fatalf("stored state = %+v, want the marker left by the failed Save", stored)
+	}
+	client.mu.Lock()
+	pending := client.persistenceRetry
+	client.mu.Unlock()
+	if !pending.valid || pending.revision != revision {
+		t.Fatalf("persistence retry = %+v, want one pending for revision %d", pending, revision)
+	}
+
+	store.failing.Store(false)
+	action := client.nextPersistenceRetryAction(pending.retryAt)
+	if !action.claimed {
+		t.Fatal("persistence retry was not claimed")
+	}
+	client.retryPersistence(context.Background(), action)
+	if stored, _ := store.Load(); stored != state {
+		t.Fatalf("stored state = %+v, want the generation unmarked %+v", stored, state)
 	}
 }

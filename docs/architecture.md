@@ -158,8 +158,9 @@ its response does in memory. A Client that already held the generation saved
 the marker itself and keeps its own record of what its attempts learned. The
 next Save of a new generation (a refresh, a refused session, Login) clears the
 marker, and Logout deletes it. After a session-integrity failure the generation
-is saved again without it, because the provider answered; any other failed
-attempt leaves it. Once a marker Save succeeds, or a restore loads a marked
+is saved again without it, because the provider answered, but only while
+storage still holds that generation marked; a failed Save there goes through
+the ordinary Save recovery. Any other failed attempt leaves the marker. Once a marker Save succeeds, or a restore loads a marked
 generation, later attempts for that generation skip the Save. A successful
 marker Save also clears that generation's pending Save recovery, since the
 store now holds the generation and a retry would erase the marker. The marker is

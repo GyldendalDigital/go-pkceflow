@@ -157,7 +157,14 @@ func TestRefresh_NotSentWhenStateCannotBeSaved(t *testing.T) {
 	if after, _ := store.Load(); after != before {
 		t.Fatal("stored state changed")
 	}
-	if status := client.AuthStatus(); status != statusBefore {
+	// GraceDaysLeft is floored from the wall clock. On Windows' coarse clock
+	// the first read can share LastAuthAt's tick and see a whole 30 days, so a
+	// later read may be one lower without the grace anchor having moved.
+	status := client.AuthStatus()
+	if status.Valid != statusBefore.Valid || status.GraceMode != statusBefore.GraceMode ||
+		status.CanUseApp != statusBefore.CanUseApp ||
+		status.GraceDaysLeft > statusBefore.GraceDaysLeft ||
+		status.GraceDaysLeft < statusBefore.GraceDaysLeft-1 {
 		t.Fatalf("AuthStatus = %+v, want it unchanged from %+v", status, statusBefore)
 	}
 	if events := emitter.Events(); len(events) != 0 {
