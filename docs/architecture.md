@@ -149,6 +149,32 @@ rejected, after which normal grace and explicit Login policy apply. The
 Client never compensates with Delete, never rolls memory back, and never forces
 browser Login.
 
+Before a refresh request is sent, the attempt saves the current generation with
+`TokenState.RefreshInFlight` set, under the state commit lock and only if the
+generation is still current. The marker exists only in storage: `RestoreSession`
+strips it from the loaded state and, when the restore installs a new
+generation, marks that generation inconclusive instead, as an attempt that lost
+its response does in memory. A Client that already held the generation saved
+the marker itself and keeps its own record of what its attempts learned. The
+next Save of a new generation (a refresh, a refused session, Login) clears the
+marker, and Logout deletes it. After a session-integrity failure the generation
+is saved again without it, because the provider answered, but only while
+storage still holds that generation marked; a failed Save there goes through
+the ordinary Save recovery. Any other failed attempt leaves the marker. Once a marker Save succeeds, or a restore loads a marked
+generation, later attempts for that generation skip the Save. A successful
+marker Save also clears that generation's pending Save recovery, since the
+store now holds the generation and a retry would erase the marker. The marker is
+not saved when storage shows that another Client sharing it has moved on:
+storage holds a demonstrably newer refresh token, or no refresh token although
+this generation's own Save succeeded (a Logout or refusal elsewhere). Writing
+then would overwrite a live token or restore an ended session, so the request
+is sent unmarked, as before the marker existed. If the marker Save fails, the
+request is not sent and the attempt fails as a temporary error.
+
+`TokenPersistence` implementations must round-trip every exported `TokenState`
+field. `oidctest.CheckStoreRoundTrip` verifies that by reflection, so it also
+covers fields added later.
+
 `StopRefreshLoop` pauses queued recovery but cannot interrupt a synchronous
 TokenPersistence call already in progress. Pending state survives a later
 Start. Persistence methods must be synchronous and idempotent; one Client's
@@ -255,9 +281,10 @@ demonstrably newer refresh token; both indicate refresh-token rotation rather
 than revocation. An inconclusive refusal is handled like a refused client
 registration above: nothing is committed, the generation parks, and the
 supervisor emits the event at grace end, so that event is deferred while the
-loop is stopped. For an attempt that never learned the answer, grace lasts only
-for the current process: the mark lives in memory, so after a restart the stored
-token is presented again and its refusal is authoritative. Whether the request
+loop is stopped. An attempt that never learned the answer is also recognized
+after a restart: the generation is saved marked in flight before its request is
+sent (see Persistence durability and recovery), and `RestoreSession` marks a
+generation restored with that marker inconclusive. Whether the request
 may have reached the provider is read from `net/http/httptrace`. An attempt
 counts as never sent only when no request headers were written and either
 net/http's own `Transport` asked for a connection, or the error is a dial or DNS

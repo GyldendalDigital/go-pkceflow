@@ -222,6 +222,12 @@ func (c *Client) AuthStatus() AuthStatusResult {
 // failure returns false and a safely redacted error that unwraps to the backend
 // cause. A Load error never changes the current in-memory state.
 //
+// Persisted state with RefreshInFlight set comes from a refresh whose outcome
+// was never saved, for example because the app was killed while it was in
+// flight. The provider may have spent the restored refresh token, so if it
+// later refuses that token, grace is kept and refreshing stops for that token,
+// as when a response is lost in-session.
+//
 // A locally logged-out Client does not restore again; create a new Client for a
 // new application lifetime. If the current in-memory generation has unresolved
 // persistence, it remains authoritative and RestoreSession does not replace it
@@ -257,9 +263,21 @@ func (c *Client) RestoreSession() (restored bool, err error) {
 	// monotonic readings, as Login and refresh do; see Client.now.
 	state.ExpiresAt = state.ExpiresAt.Round(0)
 	state.LastAuthAt = state.LastAuthAt.Round(0)
+	// The marker exists only on disk. In memory, an earlier refresh that may
+	// have spent this generation's refresh token is the inconclusive mark.
+	inFlight := state.RefreshInFlight
+	state.RefreshInFlight = false
 
 	c.mu.Lock()
+	previous := c.stateRevision
 	c.setStateLocked(&state)
+	// Only a generation this call installed comes from an earlier process.
+	// When memory already held it, this Client saved the marker itself and
+	// already knows what its own attempts learned.
+	if inFlight && c.stateRevision != previous {
+		c.markRefreshInconclusiveLocked(c.stateRevision)
+		c.refreshScheduleLocked(c.stateRevision).inFlightSaved = true
+	}
 	c.mu.Unlock()
 	c.stateCommitMu.Unlock()
 	return true, nil

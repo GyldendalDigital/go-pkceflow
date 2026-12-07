@@ -8,7 +8,20 @@ import (
 	"time"
 
 	pkceflow "github.com/GyldendalDigital/go-pkceflow"
+	"github.com/GyldendalDigital/go-pkceflow/oidctest"
 )
+
+// Every exported TokenState field must survive the encrypted file, including
+// ones the Client relies on after a restart, such as RefreshInFlight.
+func TestStoreKeepsEveryTokenStateField(t *testing.T) {
+	store, err := New("test-app", t.TempDir())
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := oidctest.CheckStoreRoundTrip(store); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestRoundTrip(t *testing.T) {
 	dir := t.TempDir()

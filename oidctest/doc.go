@@ -22,4 +22,6 @@
 //
 // Test doubles (MemoryStore, RecordingEmitter, FakeFlowHandler) implement
 // go-pkceflow interfaces for use in unit and integration tests.
+// CheckStoreRoundTrip checks that a custom TokenPersistence keeps every
+// TokenState field.
 package oidctest

@@ -4,12 +4,29 @@ import "time"
 
 // TokenState holds the tokens and metadata from an OIDC authentication.
 // This is what gets persisted by TokenPersistence and held in memory by Client.
+//
+// A TokenPersistence implementation must store and return every exported field;
+// see TokenPersistence.
 type TokenState struct {
 	AccessToken  string    `json:"access_token"`
 	RefreshToken string    `json:"refresh_token"`
 	IDToken      string    `json:"id_token"`
 	ExpiresAt    time.Time `json:"expires_at"`
 	LastAuthAt   time.Time `json:"last_auth_at"`
+
+	// RefreshInFlight records that RefreshToken may have been sent to the
+	// provider in a refresh whose outcome was never saved. Client sets it only
+	// in persisted state: it saves the current state with RefreshInFlight set
+	// before sending the first refresh request for that state. Saving the
+	// refreshed state, a refused session, or a Login's state clears it, and
+	// Logout deletes the stored state. After a session-integrity failure the
+	// state is saved again without it. Any other failed refresh leaves it set.
+	//
+	// RestoreSession treats a set RefreshInFlight as an unknown outcome. A
+	// provider that rotates refresh tokens may have spent RefreshToken in that
+	// refresh, so a later refusal of it keeps grace instead of ending the
+	// session. Applications do not set it.
+	RefreshInFlight bool `json:"refresh_in_flight,omitempty"`
 }
 
 // IsZero reports whether the token state is empty (no tokens stored).

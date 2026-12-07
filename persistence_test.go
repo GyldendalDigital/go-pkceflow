@@ -150,6 +150,20 @@ func (s *scriptedPersistenceStore) nextCall(
 	}
 }
 
+// acceptInFlightMarker answers the Save that marks generation in flight before
+// its refresh is sent, and fails the test if the next call is anything else.
+func (s *scriptedPersistenceStore) acceptInFlightMarker(t *testing.T, generation *TokenState) {
+	t.Helper()
+	call := s.nextCall(t, "refresh did not save the in-flight marker")
+	want := *generation
+	want.RefreshInFlight = true
+	if call.operation != "save" || call.state != want {
+		t.Fatalf("first persistence call = %s %+v, want the marked generation %+v",
+			call.operation, call.state, want)
+	}
+	call.respond(true, nil)
+}
+
 func (s *scriptedPersistenceStore) assertNoCall(t *testing.T) {
 	t.Helper()
 	select {
@@ -198,6 +212,7 @@ func TestRotatedRefreshSaveFailureRecoversCurrentGeneration(t *testing.T) {
 		result <- refreshResult{state: state, err: err}
 	}()
 
+	store.acceptInFlightMarker(t, &snapshot)
 	initialSave := store.nextCall(t, "refresh did not attempt persistence")
 	if initialSave.operation != "save" {
 		t.Fatalf("initial persistence operation = %q, want save", initialSave.operation)
@@ -242,8 +257,12 @@ func TestRotatedRefreshSaveFailureRecoversCurrentGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load after failed Save: %v", err)
 	}
-	if persisted != snapshot {
-		t.Fatalf("persisted state = %+v, want previous generation", persisted)
+	// The store still holds the previous generation, marked in flight: after a
+	// restart its refresh token must count as possibly spent.
+	wantPersisted := snapshot
+	wantPersisted.RefreshInFlight = true
+	if persisted != wantPersisted {
+		t.Fatalf("persisted state = %+v, want marked previous generation", persisted)
 	}
 
 	restoredDirty, err := client.RestoreSession()
@@ -652,6 +671,7 @@ func TestNewerRefreshSupersedesClaimedDirtyGeneration(t *testing.T) {
 		state, err := client.refresh(context.Background(), &snapshot)
 		firstDone <- refreshResult{state: state, err: err}
 	}()
+	store.acceptInFlightMarker(t, &snapshot)
 	firstSave := store.nextCall(t, "first refresh did not reach Save")
 	firstSave.respond(false, errors.New("first generation unavailable"))
 	first := waitForRefreshResult(t, firstDone, "first refresh did not finish")
@@ -668,6 +688,7 @@ func TestNewerRefreshSupersedesClaimedDirtyGeneration(t *testing.T) {
 		state, err := client.refresh(context.Background(), &first.state)
 		secondDone <- refreshResult{state: state, err: err}
 	}()
+	store.acceptInFlightMarker(t, &first.state)
 	secondSave := store.nextCall(t, "second refresh did not reach Save")
 	if secondSave.state.RefreshToken != "refresh-2" {
 		t.Fatalf(

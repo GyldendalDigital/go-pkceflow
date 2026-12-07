@@ -448,15 +448,17 @@ func TestCredentialRefusalPersistenceFailureArmsRetry(t *testing.T) {
 	}
 }
 
-// graceFailingSaveStore stops accepting writes once armed, so the store keeps
-// returning the pre-refusal state. It accepts the test's own seeding first.
+// graceFailingSaveStore stops accepting writes of settled state once armed, so
+// the store keeps returning the pre-refusal state. It accepts the test's own
+// seeding first, and the in-flight marker saved before the refresh is sent:
+// a failed marker Save would stop the refresh from being sent at all.
 type graceFailingSaveStore struct {
 	memoryStore
 	failing atomic.Bool
 }
 
 func (s *graceFailingSaveStore) Save(state TokenState) error { //nolint:gocritic // hugeParam: matches the TokenPersistence interface
-	if s.failing.Load() {
+	if s.failing.Load() && !state.RefreshInFlight {
 		return errGraceStoreUnwritable
 	}
 	return s.memoryStore.Save(state)
