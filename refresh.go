@@ -101,6 +101,9 @@ func (c *Client) runRefreshAttempt(attempt *refreshAttempt) {
 	if c.commitCredentialRefusal(attempt, refreshErr) {
 		shouldDrain = true
 	}
+	if isSessionIntegrityError(refreshErr) {
+		c.clearRefreshInFlight(attempt.revision)
+	}
 	c.finishRefreshAttempt(attempt, &state, refreshErr, outcomeUnknown)
 	if shouldDrain {
 		c.drainEvents()
@@ -426,6 +429,18 @@ func (c *Client) performRefresh(
 	}
 	c.mu.Unlock()
 
+	// Record on disk that this generation's refresh token is about to be sent,
+	// so a restart before the outcome is saved knows the token may be spent.
+	if current, superseded, err := c.saveRefreshInFlight(revision); superseded {
+		return current, false, false, nil
+	} else if err != nil {
+		// Nothing was sent, so the token is still good. The outcome could not
+		// have been saved either: on a provider that rotates refresh tokens,
+		// sending now could spend the only stored token.
+		state, refreshErr := c.refreshFailure(revision, err)
+		return state, false, false, refreshErr
+	}
+
 	// Route the refresh through the configured HTTP client, if any.
 	ctx = c.httpContext(ctx)
 
@@ -498,6 +513,120 @@ func (c *Client) performRefresh(
 		c.logPersistenceSaveFailure()
 	}
 	return newState, shouldDrain, false, nil
+}
+
+// saveRefreshInFlight persists the generation at revision with RefreshInFlight
+// set, before its refresh token is sent. It reports the current state and true
+// when a newer generation has replaced this one, and an error when the marker
+// could not be saved.
+//
+// The marker is saved once per generation. AccessToken tries a refresh on
+// every call while the access token has expired, so without that an offline
+// app in grace would write its store on every call.
+func (c *Client) saveRefreshInFlight(revision uint64) (TokenState, bool, error) {
+	// Every state commit holds stateCommitMu, so the generation cannot change
+	// while the marker is saved, and a newer generation is never overwritten.
+	c.stateCommitMu.Lock()
+	c.mu.Lock()
+	if c.stateRevision != revision {
+		current := c.state
+		c.mu.Unlock()
+		c.stateCommitMu.Unlock()
+		return current, true, nil
+	}
+	if c.refreshScheduleLocked(revision).inFlightSaved {
+		c.mu.Unlock()
+		c.stateCommitMu.Unlock()
+		return TokenState{}, false, nil
+	}
+	marked := c.state
+	saveFailed := c.persistenceRetry.valid && c.persistenceRetry.revision == revision
+	c.mu.Unlock()
+
+	// The marker belongs over this generation, or over the older one a failed
+	// Save left behind. Leave the store alone, and send unmarked as before,
+	// when another Client sharing it has moved on:
+	//   - it rotated this token and saved the replacement; overwriting that
+	//     would destroy a live refresh token, and if the provider refuses this
+	//     one, commitCredentialRefusal recognizes it as superseded;
+	//   - it logged out or saved a refused session, so the store holds no
+	//     refresh token although this generation's own Save succeeded; writing
+	//     the generation back would restore a session the user ended.
+	// A Load failure is no evidence of either, so the marker is saved.
+	if persisted, err := c.store.Load(); err == nil &&
+		(supersededRefreshToken(&persisted, &marked) ||
+			persisted.RefreshToken == "" && !saveFailed) {
+		c.stateCommitMu.Unlock()
+		return TokenState{}, false, nil
+	}
+
+	marked.RefreshInFlight = true
+	saveErr := c.store.Save(marked)
+	if saveErr == nil {
+		c.mu.Lock()
+		c.refreshScheduleLocked(revision).inFlightSaved = true
+		if c.persistenceRetry.valid && c.persistenceRetry.revision == revision {
+			// The store now holds this generation. A pending retry would save it
+			// again without the marker and erase it while the request is out.
+			c.persistenceRetry = persistenceRetryState{}
+			c.signalRefreshLoopLocked()
+		}
+		c.mu.Unlock()
+	}
+	c.stateCommitMu.Unlock()
+
+	if saveErr != nil {
+		// Logged after unlocking: a consumer-supplied handler must not be able
+		// to block state commits.
+		c.logger.Warn("could not save token state before a refresh; refresh not sent")
+		return TokenState{}, false, &refreshInFlightSaveError{cause: saveErr}
+	}
+	return TokenState{}, false, nil
+}
+
+// clearRefreshInFlight saves the generation at revision again without the
+// in-flight marker, if this Client saved or restored it marked. It runs after a
+// session-integrity failure: the provider answered, so the outcome is known,
+// and the session fails closed. Left marked, a restart would treat the
+// provider's refusal of the token that answer spent as inconclusive, and keep
+// grace for a session that already failed closed.
+func (c *Client) clearRefreshInFlight(revision uint64) {
+	c.stateCommitMu.Lock()
+	c.mu.Lock()
+	if c.stateRevision != revision || !c.refreshScheduleLocked(revision).inFlightSaved {
+		c.mu.Unlock()
+		c.stateCommitMu.Unlock()
+		return
+	}
+	unmarked := c.state
+	c.mu.Unlock()
+
+	saveErr := c.store.Save(unmarked)
+	if saveErr == nil {
+		c.mu.Lock()
+		c.refreshScheduleLocked(revision).inFlightSaved = false
+		c.mu.Unlock()
+	}
+	c.stateCommitMu.Unlock()
+
+	if saveErr != nil {
+		c.logger.Warn("could not clear the refresh marker after a session-integrity failure")
+	}
+}
+
+// refreshInFlightSaveError reports a refresh that was not sent because the
+// in-flight marker could not be saved. Like restoreSessionError, it keeps the
+// store's error text out of logs and unwraps to it.
+type refreshInFlightSaveError struct {
+	cause error
+}
+
+func (e *refreshInFlightSaveError) Error() string {
+	return "pkceflow: refresh not sent: could not save token state"
+}
+
+func (e *refreshInFlightSaveError) Unwrap() error {
+	return e.cause
 }
 
 // requestSendProbe records, through net/http/httptrace, how far one token

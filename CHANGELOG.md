@@ -40,8 +40,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read from `net/http/httptrace`, which is trusted only for net/http's own
   `Transport`. Any other transport passed with `WithHTTPClient`, including a
   wrapper around `http.Transport`, fails safe: its failures count as possibly
-  sent unless they are dial or DNS errors. The inconclusive mark still lives
-  only in memory (#112).
+  sent unless they are dial or DNS errors (#112).
+- A refresh interrupted by a restart is now inconclusive too. Before sending a
+  refresh request, the Client saves the current state with the new
+  `TokenState.RefreshInFlight` set; the next state it saves clears it.
+  `RestoreSession` treats a restored state that is still marked as one whose
+  refresh token may have been spent, so the provider's refusal of it keeps
+  grace and parks the generation. Previously, an app killed mid-refresh, or one
+  whose refreshed state could not be saved, presented the spent token after a
+  restart, and the refusal ended the session. A session-integrity failure
+  saves the state again without the marker, so a restart still ends that
+  session. Any other failed refresh leaves the marker, which errs toward
+  keeping the session after a restart. The marker is not saved when storage
+  shows that another Client sharing it has moved on (a newer refresh token, or
+  no refresh token although this Client's Save succeeded), so a live token or
+  an ended session is never overwritten (#112).
+
+### Added
+- `TokenState.RefreshInFlight`, set only in persisted state; see above.
+- `oidctest.CheckStoreRoundTrip`, which checks that a `TokenPersistence`
+  implementation stores and returns every exported `TokenState` field. It finds
+  the fields by reflection, so fields added later are checked too.
+
+### Changed
+- A refresh is not sent when the in-flight marker cannot be saved. The attempt
+  fails like an unreachable provider, so grace is unaffected and the stored
+  refresh token stays valid; previously the token was spent even though the
+  rotated one could not be saved. This includes iOS Keychain items that cannot
+  be written between a reboot and the first unlock.
+- Each token generation's first refresh attempt now writes the store once more,
+  before the request is sent. Once that write succeeds, later attempts for the
+  same generation skip it; while it keeps failing, each attempt tries again.
+- `TokenPersistence` now documents that implementations must store and return
+  every exported `TokenState` field, including fields added in later versions.
+  `filestore` and `oidctest.MemoryStore` already do. A custom store that maps
+  fields one at a time must add `RefreshInFlight`.
 
 ## [v0.9.1-beta.1] - 2026-11-30
 

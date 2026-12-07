@@ -132,6 +132,12 @@ find the previous tokens, the new tokens, or no readable tokens, depending on
 where storage failed. A stale rotated token may require reauthentication, but
 expiry or recovery failure never opens the browser automatically.
 
+Before the first refresh request for a set of tokens, go-pkceflow saves them
+marked as "refresh in flight". If the app is killed mid-refresh, or the refreshed tokens
+cannot be saved, the next start finds that mark and knows the stored refresh
+token may already have been spent. If saving the mark fails, the refresh is not
+sent at all, so the stored token stays valid.
+
 Grace controls whether offline app use is allowed, with one exception: if the
 provider is reachable and refuses the refresh token itself, the session ends
 immediately rather than coasting to the end of the grace window. Because a
@@ -139,7 +145,8 @@ provider that rotates refresh tokens gives that same answer for a merely
 superseded token, go-pkceflow first checks whether the stored state holds a newer
 refresh token, and whether an earlier attempt for this generation never learned
 the provider's answer (its request may have reached the provider, and no OAuth
-error code came back). Either makes the refusal inconclusive and grace is kept.
+error code came back), in this process or, through the in-flight mark, in an
+earlier one. Either makes the refusal inconclusive and grace is kept.
 A refresh that has been sent is never cut short because its caller stopped
 waiting or the refresh loop was paused: the request completes and its result is
 committed, so a rotated refresh token is not lost.

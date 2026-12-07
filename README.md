@@ -268,12 +268,41 @@ stale retry work under the same commit ordering used for normal persistence.
 
 Until a Save returns nil, a restart may load the previous state, the new state,
 or no readable state, depending on where the backend failed. A previous rotated
-refresh token may be rejected after restart. go-pkceflow first checks whether
-the stored state holds a newer refresh token than the one that was refused; if
-it does, the refusal is treated as a superseded generation and grace continues.
-Otherwise the refusal is authoritative and the session ends. The library never
-forces a browser login. Save-recovery errors are logged without backend error text so a
-custom store cannot accidentally expose token material.
+refresh token may be rejected after restart. Before sending a refresh request,
+the Client saves the current state with `TokenState.RefreshInFlight` set, and
+the refreshed state it saves next clears it. A restart that loads a state
+still marked in flight therefore knows its refresh token may have been spent,
+and a refusal of it keeps grace (see Grace Period Semantics). go-pkceflow also
+checks whether the stored state holds a newer refresh token than the one that
+was refused; if it does, the refusal is treated as a superseded generation and
+grace continues. Otherwise the refusal is authoritative and the session ends.
+The library never forces a browser login. Save-recovery errors are logged
+without backend error text so a custom store cannot accidentally expose token
+material.
+
+If the in-flight marker cannot be saved, the refresh is not sent: the refreshed
+state could not be saved either, and on a provider that rotates refresh tokens
+sending would spend the only stored token. The attempt fails like an
+unreachable provider, so grace is unaffected and the stored token stays valid.
+On iOS this covers Keychain items that cannot be written between a reboot and
+the first unlock. Once the marker is saved, later attempts for the same tokens
+do not save it again, and neither does the first attempt after restoring a
+state that is already marked, so repeated refresh attempts while offline do not
+rewrite the store each time. While the store keeps refusing the marker, each
+attempt tries again.
+
+The marker is not saved when the store shows that another Client sharing it has
+moved on: it holds a newer refresh token, or it holds no refresh token although
+these tokens were saved successfully (another Client logged out or was
+refused). The refresh is then sent unmarked, as before, so the store is not
+overwritten.
+
+A custom `TokenPersistence` must store and return every exported `TokenState`
+field, including fields added in later versions. Serializing the whole struct,
+as `filestore` does, keeps them all; a store that copies known fields one at a
+time drops `RefreshInFlight`, and a restart after an interrupted refresh then
+looks like a clean session. `oidctest.CheckStoreRoundTrip(store)` checks this
+in a test.
 
 After Logout, `RestoreSession` cannot reload tokens into that same Client even
 if persistent deletion failed. A fresh process has no such in-memory tombstone,
@@ -325,7 +354,9 @@ merely superseded token:
   reached the provider, and no OAuth error code came back. Once the request has
   been written, a client timeout, a dropped connection, a gateway's 5xx page and
   the attempt's two-minute deadline all count, whether or not a caller was still
-  waiting;
+  waiting. So does a refresh whose outcome was never saved before the app ended,
+  for example because it was killed mid-refresh or the refreshed state could not
+  be saved: the restored state is still marked in flight;
 - a stored state holding a demonstrably newer refresh token.
 
 Both keep grace. The token generation is parked as for `invalid_client`: it is
@@ -347,15 +378,17 @@ A refresh that has been sent is not abandoned when its caller cancels, or when
 the refresh loop is paused or stopped (including mobile backgrounding). The
 request completes, and the rotated token it returns is committed and persisted.
 
-For a refresh that never learned the answer, grace lasts only for the current
-process: the mark that makes the refusal inconclusive is held in memory, and the
-spent refresh token stays stored. After a restart, that token is presented again
-and its refusal ends the session.
+The in-flight marker is cleared by saving the refreshed state, a refused
+session, or a Login's state, and removed by Logout. Any other failed refresh
+leaves it, including one that provably never left the client and one the
+provider answered with an OAuth error code, so after a restart such a
+generation's refusal keeps grace too. This errs toward keeping the session.
 
-A session-integrity failure fails closed in memory and is not persisted. After a
-restart the stored state is evaluated again. On a provider that rotates refresh
-tokens, the stored token was already spent before verification failed, so the
-next refresh is refused.
+A session-integrity failure fails closed in memory and is not persisted, except
+that the stored state is saved again without the in-flight marker: the provider
+did answer. After a restart the stored state is evaluated again. On a provider
+that rotates refresh tokens, the stored token was already spent before
+verification failed, so the next refresh is refused and the session ends.
 
 A refreshed ID token that cannot be verified because the provider's signing keys
 could not be fetched is not a session-integrity failure. The refresh succeeds:

@@ -23,7 +23,9 @@ import (
 // EventTokenRefreshed, whether triggered here or by the background loop. Only
 // the background refresh loop emits EventSessionExpired on a permanent failure.
 // A persistence failure does not roll back a successful refresh; StartRefreshLoop
-// retries that committed generation separately.
+// retries that committed generation separately. A refresh is not sent at all if
+// the state cannot be saved, marked in flight, beforehand; see
+// TokenState.RefreshInFlight.
 // Grace is evaluated after any attempted refresh has completed.
 // A permanent failure discovered here still parks that token generation so a
 // later Start or Resume does not retry a known-invalid refresh token.

@@ -54,6 +54,15 @@ type LogoutFlowHandler interface {
 // implement this interface and inject it via WithTokenPersistence, with no other
 // code changes.
 //
+// Load must return every exported TokenState field exactly as Save received it,
+// including fields added in later versions. Serializing the whole struct, as
+// filestore does with encoding/json, keeps them all. A store that copies fields
+// one at a time silently drops any it does not know: losing RefreshInFlight, for
+// example, makes a restart after an interrupted refresh look like a clean
+// session, so a provider's refusal of a spent refresh token then ends the
+// session. Run oidctest.CheckStoreRoundTrip against a custom implementation to
+// catch this.
+//
 // One Client serializes calls to these methods with token-state transitions.
 // Implementations that let multiple active Clients share one storage namespace
 // must provide their own cross-Client ordering.

@@ -80,6 +80,12 @@ type refreshLoopSchedule struct {
 	// coming back. A later credential refusal for the same generation is then
 	// ambiguous and must not be treated as an authoritative revocation.
 	inconclusive bool
+
+	// inFlightSaved records that persisted state holds this generation with
+	// RefreshInFlight set, so a later attempt for it need not save it again.
+	// Nothing saves this generation without the marker once it is set: the
+	// marker's Save clears any pending persistence retry.
+	inFlightSaved bool
 }
 
 type refreshLoopHandle struct {
@@ -111,7 +117,9 @@ type refreshLoopHandle struct {
 // If saving a successful Login or refresh reports an error, the committed state
 // remains authoritative in memory. While this loop is active, persistence is
 // retried independently after 1s, 2s, 4s, and later exponential delays capped
-// at one minute. Recovery does not repeat the token grant or auth event.
+// at one minute. Recovery does not repeat the token grant or auth event. A
+// refresh whose state cannot first be saved marked in flight is not sent, and
+// counts as a temporary failure.
 //
 // Calling StartRefreshLoop again stops the previous runner without resetting
 // the current token generation's retry stage, terminal disposition, or pending
