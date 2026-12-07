@@ -300,8 +300,9 @@ overwritten.
 A custom `TokenPersistence` must store and return every exported `TokenState`
 field, including fields added in later versions. Serializing the whole struct,
 as `filestore` does, keeps them all; a store that copies known fields one at a
-time drops `RefreshInFlight`, and a restart after an interrupted refresh then
-looks like a clean session. `oidctest.CheckStoreRoundTrip(store)` checks this
+time drops `RefreshInFlight` and `NeedsLogin`: a restart after an interrupted
+refresh then looks like a clean session, and a needs-login session loses its
+sign-in prompt. `oidctest.CheckStoreRoundTrip(store)` checks this
 in a test.
 
 After Logout, `RestoreSession` cannot reload tokens into that same Client even
@@ -321,6 +322,7 @@ and were refused" are different situations:
 | A response with no OAuth error code (including 5xx), or a code not listed below | continues | not emitted |
 | `invalid_client`, `unauthorized_client` | continues | at grace end |
 | `invalid_grant` | **ends immediately**, except in the two inconclusive cases below | immediately; at grace end when inconclusive |
+| `invalid_grant` under `RefusalKeepsGrace` | continues on its existing clock, with `NeedsLogin` set | `oidcauth:reauth-required` immediately; `session-expired` at grace end |
 | Session-integrity failure | **ends immediately**, in memory only | immediately |
 
 The first two rows are retried until the access token expires. The supervisor
@@ -389,6 +391,59 @@ that the stored state is saved again without the in-flight marker: the provider
 did answer. After a restart the stored state is evaluated again. On a provider
 that rotates refresh tokens, the stored token was already spent before
 verification failed, so the next refresh is refused and the session ends.
+
+### Keeping grace after a refusal
+
+Some providers end refresh tokens on a fixed schedule the app cannot
+influence: a session that lasts a day from sign-in, whatever the app does. On
+such a provider the default policy locks every online user out once a day,
+while an offline user keeps grace because the refusal never arrives. An app
+that would rather keep its users working can opt in:
+
+```go
+cfg := pkceflow.Config{
+    // ...
+    GracePeriod:    30 * 24 * time.Hour,
+    RefreshRefusal: pkceflow.RefusalKeepsGrace,
+}
+```
+
+Under `RefusalKeepsGrace`, an `invalid_grant` refusal no longer ends the
+session while grace remains:
+
+- The refused refresh token is dropped and never presented again.
+- Grace continues on the clock that was already running, `LastAuthAt` plus
+  `GracePeriod`. `AuthStatus` reports `Valid` while the access token is valid
+  (until 30 seconds before it expires) and `GraceMode` after that, with
+  `CanUseApp` true throughout.
+- `AuthStatus().NeedsLogin` turns true, and `oidcauth:reauth-required` is
+  emitted once, with the state commit. Use them to ask the user to sign in
+  again while the app's content stays available. `NeedsLogin` is persisted
+  (`TokenState.NeedsLogin`), so it survives a restart; the event does not
+  repeat.
+- `AccessToken` returns the access token while it is valid, and then `""`:
+  an expired bearer token is no use to an API.
+- A successful `Login` clears it. `Logout` behaves as usual.
+- When grace runs out, the refresh loop replaces the session with a refused
+  one, as the default policy does at the refusal, and emits
+  `oidcauth:session-expired` once. This also happens after a restart, and does
+  not need `Init`. `CanUseApp` and `NeedsLogin` turn false at grace end even
+  while the loop is not running.
+
+A refusal is still treated as superseded, and nothing is committed, when the
+store holds a newer refresh token from another `Client`. When the store holds no
+refresh token although this session was saved (another `Client` sharing it
+logged out or recorded the refusal), the needs-login session is kept in memory
+only, so a usable session is not written back. A refusal whose outcome was
+inconclusive leads to `NeedsLogin` too: either way the token is dead. With no
+grace left, or `GracePeriod` zero, a refusal is handled as it is by default.
+`invalid_client` and `unauthorized_client` are unaffected.
+
+The trade-off is deliberate: the provider's answer cannot tell an expired
+refresh token from a revoked one, so a revoked user also keeps working until
+grace ends. Opt in only when access to anything new is enforced on the server.
+A custom `TokenPersistence` that drops `NeedsLogin` (see Token Persistence
+Recovery) keeps grace after a restart but loses the prompt.
 
 A refreshed ID token that cannot be verified because the provider's signing keys
 could not be fetched is not a session-integrity failure. The refresh succeeds:

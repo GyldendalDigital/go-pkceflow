@@ -18,6 +18,10 @@ import (
 // *client registration* (invalid_client, unauthorized_client) keeps grace,
 // because the user cannot resolve it and a fresh Login would fail too.
 //
+// Under RefusalKeepsGrace, a refused refresh token keeps grace instead, and
+// AccessToken returns the access token while it is valid, then "": the session
+// stays usable for content already on the device, but not for API calls.
+//
 // AccessToken never returns an error: a failed refresh is logged at debug level
 // and surfaces as an empty string. A successful refresh emits
 // EventTokenRefreshed, whether triggered here or by the background loop. Only
@@ -93,6 +97,11 @@ func (c *Client) usableAccessToken(now time.Time) string {
 	}
 	if now.Before(c.state.ExpiresAt.Add(-tokenExpiryBuffer)) {
 		return c.state.AccessToken
+	}
+	if c.state.NeedsLogin {
+		// The provider refused the refresh token. Grace keeps the session
+		// usable, but an expired access token is of no use to anyone.
+		return ""
 	}
 	if c.config.GracePeriod > 0 && !c.state.LastAuthAt.IsZero() {
 		if now.Before(c.state.LastAuthAt.Add(c.config.GracePeriod)) {

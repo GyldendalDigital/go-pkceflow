@@ -232,9 +232,12 @@ key-fetch failure before the error is flattened.
 - `Valid` means the access token expires more than 30 seconds from now.
 - `GraceMode` means the token is no longer valid but the configured grace
   period, measured from the last successful login or refresh, has not ended and
-  the provider has not refused the refresh token.
+  the provider has not refused the refresh token (unless
+  `RefusalKeepsGrace` is configured).
 - `CanUseApp` is `Valid || GraceMode`. Grace controls application usability; it
   does not make an expired access token acceptable to an API.
+- `NeedsLogin` means the provider refused the refresh token under
+  `RefusalKeepsGrace` and the session is still usable. It implies `CanUseApp`.
 
 `AccessToken` returns a valid token immediately. Inside the 30-second expiry
 buffer it attempts one refresh when discovery is initialized and a refresh
@@ -291,6 +294,25 @@ net/http's own `Transport` asked for a connection, or the error is a dial or DNS
 failure. An unreachable provider therefore does not soften a later refusal. Any
 other `RoundTripper`, including a wrapper around `http.Transport`, may fire some
 hooks and not others, so it is judged by the error type alone and fails safe.
+
+What each refresh failure means is decided in one function,
+`refreshFailureDisposition`, which #99's classification refinements extend with
+new rows. A superseded refusal is checked first, under both policies, and parks
+as above. Otherwise a refusal while grace remains, conclusive
+or not, commits a needs-login generation: the refresh token is dropped,
+`NeedsLogin` is set, and the access token, ID token, `ExpiresAt` and
+`LastAuthAt` are kept, so grace continues on its clock. It is persisted, and
+`oidcauth:reauth-required` is enqueued with the commit. When the store holds no
+refresh token although this generation's own Save succeeded, the needs-login
+generation is held in memory only, because writing a usable session there would
+undo another Client's Logout. `AccessToken` returns the access token of a needs-login
+generation only while it is valid. The supervisor, before its Init check, waits
+for that generation's grace end and then commits the refused session, which
+emits `oidcauth:session-expired` once and survives a restart. That commit
+writes the store only while it still holds the generation, or the generation's
+own Save is still pending and the store holds nothing newer, or the store
+cannot be read. With no grace left the refusal is decided as under the default
+policy.
 
 A refresh attempt is detached from its callers. Once started, it runs until the
 provider answers or its own deadline (two minutes) passes, even if every caller

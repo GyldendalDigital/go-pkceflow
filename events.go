@@ -18,6 +18,8 @@ type clientEvent struct {
 //
 //	Current Init discovery fails -> EventInitFailed (non-fatal, app continues offline)
 //	Refresh permanently fails -> EventSessionExpired (user must re-authenticate)
+//	Refresh token refused under RefusalKeepsGrace -> EventReauthRequired, then
+//	                             EventSessionExpired when grace runs out
 const (
 	// EventLoggedIn is emitted after a successful Login() token exchange.
 	EventLoggedIn = "oidcauth:logged-in"
@@ -35,15 +37,28 @@ const (
 	// It fires immediately when the provider refuses the refresh token itself
 	// (invalid_grant) or when a refresh response fails session-integrity checks,
 	// and at the end of the grace period when the failure was a refused client
-	// registration.
+	// registration, or a refused refresh token under RefusalKeepsGrace.
 	//
 	// Delivery is best effort and at most once per refusal. A refusal
 	// discovered by AccessToken is emitted with the state commit, so it does not
 	// need a running refresh loop; the remaining cases are delivered by the
 	// supervisor and are therefore deferred while it is stopped or paused. The
-	// event is never re-emitted on a later process start, so treat AuthStatus as
-	// the authoritative signal and this event as a prompt to consult it.
+	// event is not re-emitted on a later process start, unless the app ended
+	// before the state it accompanies was saved, so treat AuthStatus as the
+	// authoritative signal and this event as a prompt to consult it.
 	EventSessionExpired = "oidcauth:session-expired"
+
+	// EventReauthRequired is emitted when the provider refuses the refresh
+	// token under RefusalKeepsGrace. The session stays usable until its grace
+	// period ends but can no longer be renewed, so the app should ask the user
+	// to sign in again. EventSessionExpired follows when grace runs out.
+	//
+	// It is emitted with the state commit, so it does not need a running
+	// refresh loop. Delivery is best effort: it is normally not repeated on a
+	// later process start, but it can be if the app ends before the needs-login
+	// state is saved. Treat AuthStatusResult.NeedsLogin as the authoritative
+	// signal and this event as a prompt to consult it.
+	EventReauthRequired = "oidcauth:reauth-required"
 
 	// EventInitFailed is emitted when an Init() discovery failure reaches its
 	// result fence while that call is current and not canceled. Calls that lose

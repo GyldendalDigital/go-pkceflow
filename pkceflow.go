@@ -107,8 +107,11 @@ type refreshLoopHandle struct {
 // session-integrity error parks and emits immediately despite grace. A provider
 // refusing the refresh token itself instead replaces the generation with a
 // refused session, which withdraws grace immediately and parks quietly because
-// it holds no refresh token. New Login, RestoreSession, or successful on-demand
-// refresh state wakes the supervisor.
+// it holds no refresh token. Under RefusalKeepsGrace it replaces it with a
+// needs-login session instead; the loop ends that session with
+// EventSessionExpired when its grace period runs out, without needing Init.
+// New Login, RestoreSession, or successful on-demand refresh state wakes the
+// supervisor.
 //
 // Every deadline is a wall-clock instant. Go timers can stop while the computer
 // sleeps, so the loop re-reads the wall clock at least every five minutes:
@@ -191,6 +194,7 @@ const (
 	refreshLoopWait refreshLoopActionKind = iota
 	refreshLoopAttempt
 	refreshLoopEmitSessionExpired
+	refreshLoopEndNeedsLogin
 )
 
 type refreshLoopAction struct {
@@ -253,6 +257,8 @@ func (c *Client) runRefreshLoop(
 			}
 		case refreshLoopEmitSessionExpired:
 			c.emitEventIfRevision(action.revision, EventSessionExpired, nil)
+		case refreshLoopEndNeedsLogin:
+			c.endNeedsLogin(action.revision)
 		}
 	}
 }
@@ -297,6 +303,22 @@ func (c *Client) nextRefreshLoopAction(now time.Time) refreshLoopAction {
 		c.signalRefreshLoopLocked()
 		return refreshLoopAction{
 			kind:     refreshLoopEmitSessionExpired,
+			revision: revision,
+		}
+	}
+
+	if state.NeedsLogin {
+		// Nothing is refreshed, and nothing waits for Init: the session ends
+		// when its grace period does, here or after a restart.
+		if graceEnd, ok := c.graceEnd(&state); ok && now.Before(graceEnd) {
+			return refreshLoopAction{
+				kind: refreshLoopWait,
+				due:  graceEnd,
+				wake: wake,
+			}
+		}
+		return refreshLoopAction{
+			kind:     refreshLoopEndNeedsLogin,
 			revision: revision,
 		}
 	}
@@ -531,6 +553,55 @@ func (c *Client) sessionExpiredEventTime(
 		}
 	}
 	return now
+}
+
+// endNeedsLogin ends a needs-login session whose grace period has run out. It
+// commits the refused session RefusalEndsSession would have committed at the
+// refusal, so the end survives a restart and EventSessionExpired is emitted
+// once.
+//
+// The store is written only while it still holds this generation, or this
+// generation's own Save has not succeeded yet and the store holds nothing
+// newer. Anything else was written by another Client sharing it, such as a
+// fresh sign-in, which the refused session must not overwrite. A Load failure
+// is no evidence of that, so the Save goes ahead.
+func (c *Client) endNeedsLogin(revision uint64) {
+	c.stateCommitMu.Lock()
+	c.mu.Lock()
+	if c.stateRevision != revision {
+		c.mu.Unlock()
+		c.stateCommitMu.Unlock()
+		return
+	}
+	held := c.state
+	saveFailed := c.persistenceRetry.valid && c.persistenceRetry.revision == revision
+	c.mu.Unlock()
+
+	persisted, loadErr := c.store.Load()
+	write := loadErr != nil ||
+		sameGeneration(&persisted, &held) ||
+		saveFailed && !supersededRefreshToken(&persisted, &held)
+
+	refused := TokenState{IDToken: held.IDToken}
+	c.mu.Lock()
+	c.advanceStateLocked(&refused)
+	committedRevision := c.stateRevision
+	c.mu.Unlock()
+
+	var persistErr error
+	if write {
+		persistErr = c.store.Save(refused)
+		c.recordPersistenceSaveResult(committedRevision, persistErr, c.now())
+	}
+	shouldDrain := c.enqueueEvent(EventSessionExpired, nil)
+	c.stateCommitMu.Unlock()
+
+	if persistErr != nil {
+		c.logPersistenceSaveFailure()
+	}
+	if shouldDrain {
+		c.drainEvents()
+	}
 }
 
 // markRefreshInconclusiveLocked records that this generation had an attempt

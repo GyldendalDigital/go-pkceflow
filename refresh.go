@@ -36,6 +36,10 @@ type refreshAttempt struct {
 	complete     chan struct{}
 	state        TokenState
 	err          error
+
+	// refusal is what commitCredentialRefusal knew when it decided a refusal
+	// of this attempt's token; zero for any other failure.
+	refusal refusalFacts
 }
 
 // refresh performs a single token refresh using the refresh token.
@@ -111,18 +115,125 @@ func (c *Client) runRefreshAttempt(attempt *refreshAttempt) {
 	close(attempt.complete)
 }
 
-// commitCredentialRefusal installs a refused generation when the provider
-// authoritatively refused the refresh token. The refused generation keeps the ID
-// token, so Claims still names the user a re-authentication prompt should
-// address, and drops every credential and timestamp, which is what withdraws
-// grace: AccessToken finds no refresh token and no grace anchor, AuthStatus
-// reports the session unusable, and the refresh loop parks.
+// refreshDisposition is what one failed refresh means for the session.
+type refreshDisposition uint8
+
+const (
+	// refreshRetry: the failure is temporary. Grace continues and the
+	// generation is retried.
+	refreshRetry refreshDisposition = iota
+
+	// refreshRetryInconclusive: as refreshRetry, but the request may have
+	// reached the provider and no answer came back, so a later refusal of this
+	// generation may only mean this attempt spent the token.
+	refreshRetryInconclusive
+
+	// refreshPark: retrying cannot help, but nothing says the session is over.
+	// Grace continues, the generation is not refreshed again, and the
+	// supervisor emits EventSessionExpired when grace ends.
+	refreshPark
+
+	// refreshNeedsLogin: the refresh token is dead. Grace continues on its
+	// existing clock, and the user is asked to sign in again.
+	refreshNeedsLogin
+
+	// refreshRevoked: the session ends now, and the end is persisted.
+	refreshRevoked
+
+	// refreshIntegrity: the response failed a session-integrity check. The
+	// session fails closed at once, in memory.
+	refreshIntegrity
+)
+
+// refusalFacts is what the Client knows, beyond the error itself, when the
+// provider refuses a refresh token.
+type refusalFacts struct {
+	policy RefreshRefusalPolicy
+
+	// inconclusive: an earlier attempt for this generation may have spent the
+	// token without learning the provider's answer.
+	inconclusive bool
+
+	// superseded: the store holds a newer refresh token, saved by another
+	// Client sharing it.
+	superseded bool
+
+	// graceRemains: the generation's grace period has not run out.
+	graceRemains bool
+}
+
+// refreshFailureDisposition decides what a failed refresh means for the
+// session: finishRefreshAttempt applies its result to the generation, and
+// commitCredentialRefusal commits a refusal's (credentialRefusalDisposition is
+// its refusal rows). AccessToken and the refresh loop only ask whether to stop
+// retrying, which IsPermanentError answers; a new row must keep the two in
+// step. refusal is called only for a refused refresh token, to learn what else
+// the Client knows.
+func refreshFailureDisposition(
+	err error,
+	outcomeUnknown bool,
+	refusal func() refusalFacts,
+) refreshDisposition {
+	switch {
+	case isSessionIntegrityError(err):
+		return refreshIntegrity
+	case isCredentialRefusedError(err):
+		return credentialRefusalDisposition(refusal())
+	case IsPermanentError(err):
+		// A refused client registration: the user cannot resolve it, and a
+		// fresh Login would fail too.
+		return refreshPark
+	case outcomeUnknown:
+		return refreshRetryInconclusive
+	default:
+		return refreshRetry
+	}
+}
+
+// credentialRefusalDisposition decides what a refused refresh token means.
+// A superseded generation comes first under both policies: the refusal
+// concerns a token another Client already replaced, and nothing may be written
+// over its newer state.
+func credentialRefusalDisposition(facts refusalFacts) refreshDisposition {
+	switch {
+	case facts.superseded:
+		return refreshPark
+	case facts.policy == RefusalKeepsGrace && facts.graceRemains:
+		// An inconclusive refusal also lands here: whether this Client spent
+		// the token or the provider ended it, the token is dead and only a
+		// sign-in can replace it. With no grace left there is nothing to keep,
+		// and the rows below decide as they do by default.
+		return refreshNeedsLogin
+	case facts.inconclusive:
+		// On a rotating provider this refusal may mean an earlier attempt
+		// spent the token, not that the session was revoked.
+		return refreshPark
+	default:
+		return refreshRevoked
+	}
+}
+
+// commitCredentialRefusal decides what the provider's refusal of the refresh
+// token means and commits it, and reports whether the caller must drain
+// events. It records the facts it decided on in attempt.refusal, for
+// finishRefreshAttempt.
 //
-// Persisting it is the point: the in-memory permanent block is keyed to a state
-// revision and does not survive a restart, so without a durable mark a revoked
-// account regained a fresh grace window on every launch.
+// RefusalEndsSession installs a refused generation. It keeps the ID token, so
+// Claims still names the user a re-authentication prompt should address, and
+// drops every credential and timestamp, which is what withdraws grace:
+// AccessToken finds no refresh token and no grace anchor, AuthStatus reports
+// the session unusable, and the refresh loop parks.
 //
-// It reports whether the caller must drain events.
+// RefusalKeepsGrace installs a needs-login generation instead: the refresh
+// token is dropped, and everything grace depends on is kept.
+//
+// Persisting either is the point: the in-memory permanent block is keyed to a
+// state revision and does not survive a restart, so without a durable mark a
+// revoked account regained a fresh grace window on every launch, and a
+// needs-login session lost its prompt.
+//
+// Commit before finishRefreshAttempt so no waiter can start a fresh attempt
+// against the refused generation.
 func (c *Client) commitCredentialRefusal(
 	attempt *refreshAttempt,
 	refreshErr error,
@@ -130,6 +241,7 @@ func (c *Client) commitCredentialRefusal(
 	if !isCredentialRefusedError(refreshErr) {
 		return false
 	}
+	attempt.refusal = refusalFacts{policy: c.config.RefreshRefusal}
 
 	c.stateCommitMu.Lock()
 	c.mu.Lock()
@@ -139,42 +251,61 @@ func (c *Client) commitCredentialRefusal(
 		c.stateCommitMu.Unlock()
 		return false
 	}
-	if c.refreshInconclusiveLocked(attempt.revision) {
-		// An earlier attempt for this generation never learned the provider's
-		// answer. On a rotating provider this refusal may mean that attempt
-		// spent the token, not that the session was revoked, so keep grace and
-		// let the ordinary permanent block park the generation.
-		c.mu.Unlock()
+	facts := refusalFacts{
+		policy:       c.config.RefreshRefusal,
+		inconclusive: c.refreshInconclusiveLocked(attempt.revision),
+		graceRemains: c.graceRemains(&attempt.snapshot, c.now()),
+	}
+	saveFailed := c.persistenceRetry.valid &&
+		c.persistenceRetry.revision == attempt.revision
+	c.mu.Unlock()
+
+	// Persistence runs under stateCommitMu but never mu. A Load failure is not
+	// evidence that another Client moved on.
+	persisted, loadErr := c.store.Load()
+	facts.superseded = loadErr == nil &&
+		supersededRefreshToken(&persisted, &attempt.snapshot)
+	// The store holds no refresh token although this generation was saved:
+	// another Client sharing it logged out, or recorded this refusal itself.
+	// A needs-login generation is then held in memory only, so a usable
+	// session is not written back over it.
+	storeCleared := loadErr == nil && persisted.RefreshToken == "" && !saveFailed
+	attempt.refusal = facts
+	disposition := credentialRefusalDisposition(facts)
+
+	var next TokenState
+	var event string
+	switch disposition {
+	case refreshNeedsLogin:
+		next = TokenState{
+			AccessToken: attempt.snapshot.AccessToken,
+			IDToken:     attempt.snapshot.IDToken,
+			ExpiresAt:   attempt.snapshot.ExpiresAt,
+			LastAuthAt:  attempt.snapshot.LastAuthAt,
+			NeedsLogin:  true,
+		}
+		event = EventReauthRequired
+	case refreshRevoked:
+		next = TokenState{IDToken: attempt.snapshot.IDToken}
+		event = EventSessionExpired
+	default:
 		c.stateCommitMu.Unlock()
 		// Logged after unlocking: a consumer-supplied handler must not be able
 		// to block state commits.
-		c.logger.Warn(
-			"treating refresh refusal as inconclusive; an earlier attempt for " +
-				"this token generation never learned the provider's answer",
-		)
+		switch {
+		case facts.superseded:
+			c.logger.Warn(
+				"treating refresh refusal as superseded; persisted state holds a " +
+					"newer refresh token",
+			)
+		default:
+			c.logger.Warn(
+				"treating refresh refusal as inconclusive; an earlier attempt for " +
+					"this token generation never learned the provider's answer",
+			)
+		}
 		return false
 	}
-	c.mu.Unlock()
-
-	// Persistence runs under stateCommitMu but never mu. A newer persisted
-	// generation means another process rotated the token and this refusal
-	// concerns a superseded one.
-	persisted, loadErr := c.store.Load()
-	if loadErr != nil {
-		// A read failure is not evidence of rotation, while the refusal is
-		// authoritative about the token that was presented. Fail closed. Logged
-		// after the commit completes, below, rather than under stateCommitMu.
-		defer c.logger.Warn("could not read persisted state while recording a refused refresh token")
-	} else if supersededRefreshToken(&persisted, &attempt.snapshot) {
-		c.stateCommitMu.Unlock()
-		c.logger.Warn(
-			"treating refresh refusal as superseded; persisted state holds a " +
-				"newer refresh token",
-		)
-		return false
-	}
-
-	refused := TokenState{IDToken: attempt.snapshot.IDToken}
 
 	c.mu.Lock()
 	if c.stateRevision != attempt.revision {
@@ -182,15 +313,34 @@ func (c *Client) commitCredentialRefusal(
 		c.stateCommitMu.Unlock()
 		return false
 	}
-	c.advanceStateLocked(&refused)
+	c.advanceStateLocked(&next)
 	committedRevision := c.stateRevision
 	c.mu.Unlock()
 
-	persistErr := c.store.Save(refused)
-	c.recordPersistenceSaveResult(committedRevision, persistErr, c.now())
-	shouldDrain := c.enqueueEvent(EventSessionExpired, nil)
+	inMemoryOnly := disposition == refreshNeedsLogin && storeCleared
+	var persistErr error
+	if !inMemoryOnly {
+		persistErr = c.store.Save(next)
+		c.recordPersistenceSaveResult(committedRevision, persistErr, c.now())
+	}
+	shouldDrain := c.enqueueEvent(event, nil)
 	c.stateCommitMu.Unlock()
 
+	if loadErr != nil {
+		c.logger.Warn("could not read persisted state while recording a refused refresh token")
+	}
+	if disposition == refreshNeedsLogin {
+		c.logger.Warn(
+			"provider refused the refresh token; keeping the session until " +
+				"grace ends and asking for sign-in",
+		)
+	}
+	if inMemoryOnly {
+		c.logger.Warn(
+			"persisted state no longer holds this session; keeping the " +
+				"needs-login state in memory only",
+		)
+	}
 	if persistErr != nil {
 		c.logPersistenceSaveFailure()
 	}
@@ -368,6 +518,9 @@ func (c *Client) refreshAttemptDeadline() time.Duration {
 // finishRefreshAttempt publishes the attempt's result and records what its
 // failure means for the generation. outcomeUnknown reports that the refresh
 // request may have reached the provider and no OAuth error code came back.
+//
+// A refusal that commitCredentialRefusal turned into a refused or needs-login
+// generation already replaced this one, so blocking it changes nothing.
 func (c *Client) finishRefreshAttempt(
 	attempt *refreshAttempt,
 	state *TokenState,
@@ -376,17 +529,20 @@ func (c *Client) finishRefreshAttempt(
 ) {
 	c.refreshMu.Lock()
 	if err != nil {
+		disposition := refreshFailureDisposition(err, outcomeUnknown, func() refusalFacts {
+			return attempt.refusal
+		})
 		c.mu.Lock()
-		switch {
-		case isSessionIntegrityError(err):
+		switch disposition {
+		case refreshIntegrity:
 			c.blockRefreshIntegrityLocked(attempt.revision, c.now())
-		case IsPermanentError(err):
+		case refreshPark, refreshNeedsLogin, refreshRevoked:
 			c.blockRefreshPermanentLocked(
 				attempt.revision,
 				&attempt.snapshot,
 				c.now(),
 			)
-		case outcomeUnknown:
+		case refreshRetryInconclusive:
 			// The refresh token may have reached the provider, and no answer
 			// came back. A provider that rotates refresh tokens may have spent
 			// it, so a later refusal of this generation proves nothing. This
@@ -817,6 +973,20 @@ func currentIDTokenSubject(snapshot *TokenState) (string, error) {
 		return "", newSessionIntegrityError("current ID token subject is empty during refresh", nil)
 	}
 	return claims.Subject, nil
+}
+
+// graceRemains reports whether state's grace period is still running at now.
+func (c *Client) graceRemains(state *TokenState, now time.Time) bool {
+	graceEnd, ok := c.graceEnd(state)
+	return ok && now.Before(graceEnd)
+}
+
+// graceEnd returns when state's grace period ends, and false when it has none.
+func (c *Client) graceEnd(state *TokenState) (time.Time, bool) {
+	if c.config.GracePeriod <= 0 || state.LastAuthAt.IsZero() {
+		return time.Time{}, false
+	}
+	return state.LastAuthAt.Add(c.config.GracePeriod), true
 }
 
 // refreshFailure suppresses stale failures from a refresh request that was

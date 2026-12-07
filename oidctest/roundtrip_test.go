@@ -41,14 +41,14 @@ func TestCheckStoreRoundTripNamesLostFields(t *testing.T) {
 		{
 			name:  "store copies only the fields it knows",
 			store: &fieldCopyingStore{},
-			want:  []string{"RefreshInFlight"},
+			want:  []string{"RefreshInFlight", "NeedsLogin"},
 		},
 		{
 			name:  "store reads back nothing",
 			store: &forgetfulStore{},
 			want: []string{
 				"AccessToken", "RefreshToken", "IDToken",
-				"ExpiresAt", "LastAuthAt", "RefreshInFlight",
+				"ExpiresAt", "LastAuthAt", "RefreshInFlight", "NeedsLogin",
 			},
 		},
 	}
