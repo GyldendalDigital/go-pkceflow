@@ -138,8 +138,8 @@ immediately rather than coasting to the end of the grace window. Because a
 provider that rotates refresh tokens gives that same answer for a merely
 superseded token, go-pkceflow first checks whether the stored state holds a newer
 refresh token, and whether an earlier attempt for this generation never learned
-the provider's answer (it ran out of its deadline, or failed after every caller
-had stopped waiting). Either makes the refusal inconclusive and grace is kept.
+the provider's answer (its request may have reached the provider, and no OAuth
+error code came back). Either makes the refusal inconclusive and grace is kept.
 A refresh that has been sent is never cut short because its caller stopped
 waiting or the refresh loop was paused: the request completes and its result is
 committed, so a rotated refresh token is not lost.

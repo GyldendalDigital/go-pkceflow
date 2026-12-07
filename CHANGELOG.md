@@ -24,6 +24,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   4096-bit keys still work. An application that must accept larger keys can
   raise `jose.MaxRSAModulusBits` before the first key fetch.
 
+### Fixed
+- A refresh is now inconclusive whenever its request may have reached the
+  provider and no OAuth error code came back, whether or not a caller was still
+  waiting. Previously only an attempt that ran out of its deadline, or failed
+  after every caller had stopped waiting, was marked. A response lost while a
+  caller waited (a client timeout, a dropped connection, a gateway's 5xx page)
+  went unmarked, so on a provider that rotates refresh tokens the next attempt
+  presented the spent token, and its `invalid_grant` ended the session. That
+  refusal now keeps grace and parks the generation. A refresh that never left
+  the client (offline, a DNS failure, a refused connection, a failed TLS
+  handshake, or a connection attempt cut short by the attempt's deadline) is no
+  longer marked, even after every caller has left, so a later `invalid_grant`
+  ends the session as it should. Whether the request may have been sent is
+  read from `net/http/httptrace`, which is trusted only for net/http's own
+  `Transport`. Any other transport passed with `WithHTTPClient`, including a
+  wrapper around `http.Transport`, fails safe: its failures count as possibly
+  sent unless they are dial or DNS errors. The inconclusive mark still lives
+  only in memory (#112).
+
 ## [v0.9.1-beta.1] - 2026-11-30
 
 ### Changed

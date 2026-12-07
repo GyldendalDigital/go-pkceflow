@@ -4,6 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptrace"
+	"sync/atomic"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -32,10 +36,6 @@ type refreshAttempt struct {
 	complete     chan struct{}
 	state        TokenState
 	err          error
-
-	// orphaned records that participants reached zero at some point. Guarded
-	// by refreshMu.
-	orphaned bool
 }
 
 // refresh performs a single token refresh using the refresh token.
@@ -88,7 +88,7 @@ func (c *Client) refreshAtRevision(
 }
 
 func (c *Client) runRefreshAttempt(attempt *refreshAttempt) {
-	state, shouldDrain, refreshErr := c.performRefresh(
+	state, shouldDrain, outcomeUnknown, refreshErr := c.performRefresh(
 		attempt.ctx,
 		&attempt.snapshot,
 		attempt.revision,
@@ -101,7 +101,7 @@ func (c *Client) runRefreshAttempt(attempt *refreshAttempt) {
 	if c.commitCredentialRefusal(attempt, refreshErr) {
 		shouldDrain = true
 	}
-	c.finishRefreshAttempt(attempt, &state, refreshErr)
+	c.finishRefreshAttempt(attempt, &state, refreshErr, outcomeUnknown)
 	if shouldDrain {
 		c.drainEvents()
 	}
@@ -347,16 +347,9 @@ func (c *Client) waitForRefreshAttempt(
 // on receipt. Abandoning the request then would discard the only copy of its
 // replacement. The attempt finishes, or runs out of its own deadline, and
 // commits whatever it learned.
-//
-// Once nobody waits, the attempt is marked orphaned for good. A failure after
-// that may come from the app being paused or backgrounded mid-request (a socket
-// reclaimed by the OS, say), so finishRefreshAttempt treats it as inconclusive.
 func (c *Client) releaseRefreshParticipant(attempt *refreshAttempt) {
 	c.refreshMu.Lock()
 	attempt.participants--
-	if attempt.participants == 0 {
-		attempt.orphaned = true
-	}
 	c.refreshMu.Unlock()
 }
 
@@ -369,10 +362,14 @@ func (c *Client) refreshAttemptDeadline() time.Duration {
 	return defaultRefreshAttemptTimeout
 }
 
+// finishRefreshAttempt publishes the attempt's result and records what its
+// failure means for the generation. outcomeUnknown reports that the refresh
+// request may have reached the provider and no OAuth error code came back.
 func (c *Client) finishRefreshAttempt(
 	attempt *refreshAttempt,
 	state *TokenState,
 	err error,
+	outcomeUnknown bool,
 ) {
 	c.refreshMu.Lock()
 	if err != nil {
@@ -386,17 +383,13 @@ func (c *Client) finishRefreshAttempt(
 				&attempt.snapshot,
 				c.now(),
 			)
-		case (attempt.ctx.Err() != nil || attempt.orphaned) &&
-			!providerAnswered(err):
-			// The attempt ran out of its deadline, or failed after every caller
-			// had stopped waiting, while the request was in flight, so the
-			// provider's answer is unknown. Keying off the attempt's state
-			// rather than the error's shape is deliberate: a request cut short
-			// may surface as a cancellation, an EOF, or a reset, and a mobile OS
-			// may reclaim a paused app's socket. An OAuth error code is the
-			// exception: it proves the provider did answer, so the outcome is
-			// known. A response without one, such as a gateway's 502, is not an
-			// answer, even though asAuthError wraps it in an AuthError too.
+		case outcomeUnknown:
+			// The refresh token may have reached the provider, and no answer
+			// came back. A provider that rotates refresh tokens may have spent
+			// it, so a later refusal of this generation proves nothing. This
+			// holds whether or not a caller was still waiting: a client
+			// timeout, a dropped connection, a socket the OS reclaimed from a
+			// backgrounded app, and a gateway's 502 all lose the answer alike.
 			c.markRefreshInconclusiveLocked(attempt.revision)
 		}
 		c.mu.Unlock()
@@ -411,40 +404,48 @@ func (c *Client) finishRefreshAttempt(
 	c.refreshMu.Unlock()
 }
 
+// performRefresh runs one refresh_token grant and commits its result. Besides
+// the refreshed state and the error, it reports whether the caller must drain
+// events, and whether the outcome is unknown: the request may have reached the
+// provider, and no OAuth error code came back.
 func (c *Client) performRefresh(
 	ctx context.Context,
 	snapshot *TokenState,
 	revision uint64,
-) (TokenState, bool, error) {
+) (refreshed TokenState, shouldDrain, outcomeUnknown bool, err error) {
 	c.mu.Lock()
 	if c.oauth2 == nil {
 		c.mu.Unlock()
-		return TokenState{}, false, ErrNotInitialized
+		return TokenState{}, false, false, ErrNotInitialized
 	}
 	oauthCfg := *c.oauth2
 	verifier := c.verifier
 	if verifier == nil {
 		c.mu.Unlock()
-		return TokenState{}, false, ErrNotInitialized
+		return TokenState{}, false, false, ErrNotInitialized
 	}
 	c.mu.Unlock()
 
 	// Route the refresh through the configured HTTP client, if any.
 	ctx = c.httpContext(ctx)
 
-	// Use oauth2.TokenSource to perform the refresh
+	// Use oauth2.TokenSource to perform the refresh. oauth2 sends the request
+	// with this context, so the probe sees how far it got.
 	oldToken := &oauth2.Token{
 		RefreshToken: snapshot.RefreshToken,
 	}
-	src := oauthCfg.TokenSource(ctx, oldToken)
+	tokenCtx, send := withRequestSendProbe(ctx)
+	src := oauthCfg.TokenSource(tokenCtx, oldToken)
 
 	newToken, err := src.Token()
 	if err != nil {
+		authErr := asAuthError(err)
+		outcomeUnknown = send.mayHaveBeenSent(err) && !providerAnswered(authErr)
 		state, refreshErr := c.refreshFailure(
 			revision,
-			fmt.Errorf("pkceflow: token refresh failed: %w", asAuthError(err)),
+			fmt.Errorf("pkceflow: token refresh failed: %w", authErr),
 		)
-		return state, false, refreshErr
+		return state, false, outcomeUnknown, refreshErr
 	}
 
 	// Preserve new refresh token; fall back to old if absent
@@ -462,7 +463,7 @@ func (c *Client) performRefresh(
 		idToken, err = c.refreshedIDToken(ctx, verifier, snapshot, idToken)
 		if err != nil {
 			state, refreshErr := c.refreshFailure(revision, err)
-			return state, false, refreshErr
+			return state, false, false, refreshErr
 		}
 	}
 
@@ -483,20 +484,112 @@ func (c *Client) performRefresh(
 		current := c.state
 		c.mu.Unlock()
 		c.stateCommitMu.Unlock()
-		return current, false, nil
+		return current, false, false, nil
 	}
 	c.advanceStateLocked(&newState)
 	committedRevision := c.stateRevision
 	c.mu.Unlock()
 	persistErr := c.store.Save(newState)
 	c.recordPersistenceSaveResult(committedRevision, persistErr, c.now())
-	shouldDrain := c.enqueueEvent(EventTokenRefreshed, nil)
+	shouldDrain = c.enqueueEvent(EventTokenRefreshed, nil)
 	c.stateCommitMu.Unlock()
 
 	if persistErr != nil {
 		c.logPersistenceSaveFailure()
 	}
-	return newState, shouldDrain, nil
+	return newState, shouldDrain, false, nil
+}
+
+// requestSendProbe records, through net/http/httptrace, how far one token
+// request got. The hooks may fire after the request has returned, so the flags
+// are atomic.
+type requestSendProbe struct {
+	// trustTrace records that the request goes through net/http's own
+	// Transport, which fires GetConn for every request and WroteHeaders before
+	// writing the body, over HTTP/1.1 and HTTP/2 alike. Only then does a
+	// missing WroteHeaders prove that nothing was written.
+	trustTrace bool
+	// connRequested records that the transport asked for a connection.
+	connRequested atomic.Bool
+	// wroteHeaders records that the request headers were written. The body,
+	// which carries the refresh token, is written after them.
+	wroteHeaders atomic.Bool
+}
+
+// withRequestSendProbe attaches a probe to ctx, which must already carry the
+// HTTP client oauth2 will send the request with, if any.
+func withRequestSendProbe(ctx context.Context) (context.Context, *requestSendProbe) {
+	probe := &requestSendProbe{trustTrace: transportReportsWrites(ctx)}
+	// WithClientTrace composes with a trace already on ctx, so a consumer's
+	// own hooks keep firing.
+	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GetConn:      func(string) { probe.connRequested.Store(true) },
+		WroteHeaders: func() { probe.wroteHeaders.Store(true) },
+	}), probe
+}
+
+// mayHaveBeenSent reports whether a token request that failed with err may
+// have reached the provider. It defaults to yes. A request counts as never sent
+// only when nothing was written and either net/http's Transport asked for a
+// connection, so the trace is complete, or err is a dial or DNS failure.
+//
+// The trace covers what the error type cannot: a connection attempt cut short
+// by a deadline fails with a bare context error, and a failed TLS handshake is
+// not a dial error, yet in both nothing was written. Any other RoundTripper,
+// including one that wraps net/http's, may fire some hooks and not others, or
+// send the request on a context without the trace, so it gets the error type
+// alone and fails safe.
+func (p *requestSendProbe) mayHaveBeenSent(err error) bool {
+	if p.wroteHeaders.Load() {
+		return true
+	}
+	if p.trustTrace && p.connRequested.Load() {
+		return false
+	}
+	return !isDialFailure(err)
+}
+
+// transportReportsWrites reports whether oauth2 will send a request made with
+// ctx through net/http's own Transport, choosing the client as oauth2 does, and
+// whether that Transport speaks only HTTP/1.1 and HTTP/2. HTTP/3 is excluded:
+// in Go 1.27 net/http hands an HTTP/3 request to a connection that does not
+// fire WroteHeaders.
+func transportReportsWrites(ctx context.Context) bool {
+	client, _ := ctx.Value(oauth2.HTTPClient).(*http.Client)
+	if client == nil {
+		client = http.DefaultClient
+	}
+	roundTripper := client.Transport
+	if roundTripper == nil {
+		roundTripper = http.DefaultTransport
+	}
+	transport, ok := roundTripper.(*http.Transport)
+	if !ok {
+		return false
+	}
+	return transport.Protocols == nil || onlyKnownProtocols(*transport.Protocols)
+}
+
+// onlyKnownProtocols reports whether p enables nothing beyond HTTP/1.1 and
+// HTTP/2. Go has no exported accessor for HTTP/3, so p is rebuilt from the
+// exported ones: any other protocol, HTTP/3 included, makes the copy differ.
+func onlyKnownProtocols(p http.Protocols) bool {
+	var known http.Protocols
+	known.SetHTTP1(p.HTTP1())
+	known.SetHTTP2(p.HTTP2())
+	known.SetUnencryptedHTTP2(p.UnencryptedHTTP2())
+	return known == p
+}
+
+// isDialFailure reports whether err shows that no connection to the provider
+// was made.
+func isDialFailure(err error) bool {
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "dial" {
+		return true
+	}
+	var dnsErr *net.DNSError
+	return errors.As(err, &dnsErr)
 }
 
 // refreshedIDToken verifies the ID token a refresh returned and reports the ID
