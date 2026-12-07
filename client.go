@@ -179,6 +179,9 @@ const tokenExpiryBuffer = 30 * time.Second
 // is indistinguishable from never having authenticated. To tell the two apart,
 // call Claims: it still succeeds for a refused session, naming the user a
 // re-authentication prompt should address.
+//
+// Under RefusalKeepsGrace, a refused refresh token leaves the session usable
+// until grace ends and sets NeedsLogin, after a restart too.
 func (c *Client) AuthStatus() AuthStatusResult {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -209,6 +212,7 @@ func (c *Client) AuthStatus() AuthStatusResult {
 		GraceMode:     graceMode,
 		GraceDaysLeft: graceDaysLeft,
 		CanUseApp:     valid || graceMode,
+		NeedsLogin:    c.state.NeedsLogin && (valid || graceMode),
 	}
 }
 

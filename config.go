@@ -41,8 +41,16 @@ type Config struct {
 	// refresh token itself with invalid_grant, the session ends at once
 	// regardless of how much of this period remains — unless that refusal cannot
 	// be trusted as authoritative, because an earlier attempt never learned
-	// the provider's answer or stored state holds a newer refresh token.
+	// the provider's answer or stored state holds a newer refresh token, or
+	// RefreshRefusal is RefusalKeepsGrace.
 	GracePeriod time.Duration
+
+	// RefreshRefusal decides what a refusal of the refresh token itself
+	// (invalid_grant) does to the session. The default, RefusalEndsSession,
+	// ends it at once. RefusalKeepsGrace keeps it usable until GracePeriod
+	// runs out and asks the user to sign in again. Validate rejects any other
+	// value.
+	RefreshRefusal RefreshRefusalPolicy
 
 	// LoginTimeout is the maximum time to wait for the user to complete login.
 	// Defaults to 2 minutes.
@@ -64,6 +72,49 @@ type Config struct {
 	// Validate rejects protected OAuth/OIDC/PKCE parameters such as grant_type,
 	// code, code_verifier, redirect_uri, client_id, and client_secret.
 	ExtraTokenParams map[string]string
+}
+
+// RefreshRefusalPolicy decides what a refused refresh token means for the
+// session. See Config.RefreshRefusal.
+type RefreshRefusalPolicy uint8
+
+const (
+	// RefusalEndsSession ends the session as soon as the provider refuses the
+	// refresh token, unless the refusal cannot be trusted as authoritative (see
+	// Config.GracePeriod). Grace is withdrawn, a refused session is persisted
+	// so the end survives a restart, and EventSessionExpired is emitted. This
+	// is the default.
+	RefusalEndsSession RefreshRefusalPolicy = iota
+
+	// RefusalKeepsGrace keeps the session usable after the provider refuses the
+	// refresh token, for the rest of the grace period that was already running
+	// (LastAuthAt plus Config.GracePeriod). The refused token is dropped and
+	// never presented again; AuthStatusResult.NeedsLogin turns true, survives a
+	// restart, and EventReauthRequired is emitted, so the app can ask the user
+	// to sign in again while its content stays available. The access token is
+	// returned while it is valid (until 30 seconds before it expires) and not
+	// after. When grace runs out the session ends as under RefusalEndsSession,
+	// and EventSessionExpired is emitted once. With no grace left, or
+	// GracePeriod zero, a refusal is handled as under RefusalEndsSession.
+	//
+	// The provider's answer cannot tell an expired refresh token from a revoked
+	// one, so neither can this policy: a revoked user also keeps working until
+	// grace ends. Use it when the provider ends refresh tokens on a schedule the
+	// app cannot influence and a lock-out is worse than that, and enforce
+	// access to anything new on the server.
+	RefusalKeepsGrace
+)
+
+// String returns the policy's constant name.
+func (p RefreshRefusalPolicy) String() string {
+	switch p {
+	case RefusalEndsSession:
+		return "RefusalEndsSession"
+	case RefusalKeepsGrace:
+		return "RefusalKeepsGrace"
+	default:
+		return fmt.Sprintf("RefreshRefusalPolicy(%d)", uint8(p))
+	}
 }
 
 var reservedExtraAuthParams = map[string]struct{}{
@@ -101,6 +152,9 @@ func (c *Config) Validate() error {
 	}
 	if strings.TrimSpace(c.ClientID) == "" {
 		return errors.New("pkceflow: Config.ClientID is required")
+	}
+	if c.RefreshRefusal > RefusalKeepsGrace {
+		return fmt.Errorf("pkceflow: Config.RefreshRefusal %s is not a known policy", c.RefreshRefusal)
 	}
 	if err := validateExtraParams("ExtraAuthParams", c.ExtraAuthParams, reservedExtraAuthParams); err != nil {
 		return err
@@ -150,6 +204,6 @@ func cloneStringMap(in map[string]string) map[string]string {
 // RedactedString returns a string representation of the config safe for logging.
 // It never includes secrets or tokens.
 func (c *Config) RedactedString() string {
-	return fmt.Sprintf("Config{IssuerURL: %q, ClientID: %q, Scopes: %v, GracePeriod: %s, LoginTimeout: %s, LogoutTimeout: %s}",
-		c.IssuerURL, c.ClientID, c.Scopes, c.GracePeriod, c.LoginTimeout, c.LogoutTimeout)
+	return fmt.Sprintf("Config{IssuerURL: %q, ClientID: %q, Scopes: %v, GracePeriod: %s, RefreshRefusal: %s, LoginTimeout: %s, LogoutTimeout: %s}",
+		c.IssuerURL, c.ClientID, c.Scopes, c.GracePeriod, c.RefreshRefusal, c.LoginTimeout, c.LogoutTimeout)
 }

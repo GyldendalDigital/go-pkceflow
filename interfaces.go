@@ -60,7 +60,8 @@ type LogoutFlowHandler interface {
 // one at a time silently drops any it does not know: losing RefreshInFlight, for
 // example, makes a restart after an interrupted refresh look like a clean
 // session, so a provider's refusal of a spent refresh token then ends the
-// session. Run oidctest.CheckStoreRoundTrip against a custom implementation to
+// session, and losing NeedsLogin keeps grace after a restart without the
+// sign-in prompt. Run oidctest.CheckStoreRoundTrip against a custom implementation to
 // catch this.
 //
 // One Client serializes calls to these methods with token-state transitions.

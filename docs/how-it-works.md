@@ -147,9 +147,19 @@ refresh token, and whether an earlier attempt for this generation never learned
 the provider's answer (its request may have reached the provider, and no OAuth
 error code came back), in this process or, through the in-flight mark, in an
 earlier one. Either makes the refusal inconclusive and grace is kept.
+
 A refresh that has been sent is never cut short because its caller stopped
 waiting or the refresh loop was paused: the request completes and its result is
 committed, so a rotated refresh token is not lost.
+
+An app can opt out of ending the session on a refusal with
+`Config.RefreshRefusal = RefusalKeepsGrace`, for providers that end refresh
+tokens on a schedule the app cannot influence. A refusal then keeps the session
+usable for the rest of its grace period, drops the refused token, and sets
+`AuthStatus().NeedsLogin` (persisted, so it survives a restart) with an
+`oidcauth:reauth-required` event, so the app can ask the user to sign in again
+while its content stays available. When grace runs out, the session ends with
+`oidcauth:session-expired`.
 
 go-pkceflow requests `openid profile email offline_access` by default. The
 first three request sign-in and profile claims. `offline_access` asks for a

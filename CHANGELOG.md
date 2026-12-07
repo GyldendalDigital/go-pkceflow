@@ -57,6 +57,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an ended session is never overwritten (#112).
 
 ### Added
+- `Config.RefreshRefusal`, an opt-in policy for a refused refresh token
+  (#104). The default, `RefusalEndsSession`, is unchanged. Under
+  `RefusalKeepsGrace`, an `invalid_grant` refusal keeps the session usable
+  until the grace period that was already running ends, and asks the user to
+  sign in again: `AuthStatusResult.NeedsLogin`, persisted as
+  `TokenState.NeedsLogin`, and the new `oidcauth:reauth-required` event
+  (`EventReauthRequired`). The refused token is never presented again, the
+  access token is returned until it expires and not after, `Login` clears the
+  state, and when grace runs out the refresh loop ends the session and emits
+  `oidcauth:session-expired` once, after a restart too. A superseded refusal
+  still parks; an inconclusive one also leads to `NeedsLogin`; a store that
+  another `Client` emptied gets no needs-login session written back. With no
+  grace left, a refusal is handled as by default. This keeps users
+  of providers that end refresh tokens on a fixed schedule from being locked
+  out every time a token runs out, at the cost of a revoked user also keeping
+  access until grace ends.
 - `TokenState.RefreshInFlight`, set only in persisted state; see above.
 - `oidctest.CheckStoreRoundTrip`, which checks that a `TokenPersistence`
   implementation stores and returns every exported `TokenState` field. It finds
@@ -74,7 +90,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `TokenPersistence` now documents that implementations must store and return
   every exported `TokenState` field, including fields added in later versions.
   `filestore` and `oidctest.MemoryStore` already do. A custom store that maps
-  fields one at a time must add `RefreshInFlight`.
+  fields one at a time must add `RefreshInFlight` and `NeedsLogin`.
 
 ## [v0.9.1-beta.1] - 2026-11-30
 

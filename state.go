@@ -27,6 +27,19 @@ type TokenState struct {
 	// refresh, so a later refusal of it keeps grace instead of ending the
 	// session. Applications do not set it.
 	RefreshInFlight bool `json:"refresh_in_flight,omitempty"`
+
+	// NeedsLogin records that the provider refused the refresh token while
+	// Config.RefreshRefusal was RefusalKeepsGrace. RefreshToken is then empty,
+	// so the session cannot be renewed, but it stays usable until its grace
+	// period ends (LastAuthAt plus Config.GracePeriod): the access token while
+	// it is valid (until 30 seconds before ExpiresAt), and the session in grace
+	// after that. When grace ends, the
+	// refresh loop replaces the state with a refused session and emits
+	// EventSessionExpired. Login clears it.
+	//
+	// Unlike RefreshInFlight, it is held in memory too. Applications do not set
+	// it; read AuthStatusResult.NeedsLogin instead.
+	NeedsLogin bool `json:"needs_login,omitempty"`
 }
 
 // IsZero reports whether the token state is empty (no tokens stored).
@@ -41,8 +54,9 @@ type AuthStatusResult struct {
 	Valid bool `json:"valid"`
 
 	// GraceMode is true when the token is expired but within the configured
-	// grace period. Only possible when Config.GracePeriod > 0, and never true
-	// once the provider has refused the refresh token itself.
+	// grace period. Only possible when Config.GracePeriod > 0. Once the
+	// provider has refused the refresh token itself, it is true only under
+	// RefusalKeepsGrace.
 	GraceMode bool `json:"grace_mode"`
 
 	// GraceDaysLeft is the number of days remaining in the grace period.
@@ -51,4 +65,10 @@ type AuthStatusResult struct {
 
 	// CanUseApp is true when the user has a usable session (Valid || GraceMode).
 	CanUseApp bool `json:"can_use_app"`
+
+	// NeedsLogin is true when the provider has refused the refresh token, the
+	// session is still usable, and the user should be asked to sign in again
+	// when convenient. It is set only under RefusalKeepsGrace, survives a
+	// restart, and implies CanUseApp: when grace runs out both turn false.
+	NeedsLogin bool `json:"needs_login"`
 }
