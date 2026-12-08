@@ -124,7 +124,10 @@ use `mobileflow` when their native layer or framework supplies launch URLs.
   `v0.9.1-beta.1` hardens refresh durability: a refresh that has started is no
   longer abandoned when its callers stop waiting, and a failure to fetch the
   provider's signing keys no longer ends the session. Session deadlines also
-  follow the wall clock across sleep.
+  follow the wall clock across sleep. `v0.10.0-beta.1` keeps a refresh whose
+  outcome is unknown inconclusive, across restarts too, and adds the opt-in
+  `RefusalKeepsGrace` policy, so a provider that ends refresh tokens on a fixed
+  schedule no longer locks users out each time one runs out.
 - [x] Validate RFC 7009 revocation against a live Keycloak realm: `/revoke`
   accepts a public client authenticating with `client_id` alone despite
   `revocation_endpoint_auth_methods_supported` omitting `none`, and `end_session`
@@ -156,8 +159,9 @@ use `mobileflow` when their native layer or framework supplies launch URLs.
 
 ## Version Plan
 
-- `v0.9.x-alpha/beta` -- Feature-complete core; Keycloak validated on Linux and
-  Windows, with remaining hardening and platform/provider validation
+- `v0.x-alpha/beta` (currently `v0.10.x`) -- Feature-complete core; Keycloak
+  validated on Linux and Windows, with remaining hardening and
+  platform/provider validation
 - `v1.0.0-beta.x` -- Feature-complete, validated, seeking feedback
 - `v1.0.0-rc.x` -- API frozen, bug fixes only
 - `v1.0.0` -- Stable release
