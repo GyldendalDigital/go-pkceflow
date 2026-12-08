@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.10.0-beta.1] - 2026-12-08
+
+A minor release: it adds API (`Config.RefreshRefusal`, `TokenState.NeedsLogin`
+and `RefreshInFlight`, `AuthStatusResult.NeedsLogin`, `EventReauthRequired`,
+`oidctest.CheckStoreRoundTrip`). Nothing is removed. A custom `TokenPersistence`
+must now store every exported `TokenState` field; see Changed.
+
 ### Security
 - Bumped `github.com/go-jose/go-jose/v4` from v4.1.4 to v4.1.9. This picks up
   the fixes for GHSA-mgcc-cww5-fp2q (denial of service when parsing a JWK Set
@@ -64,7 +71,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sign in again: `AuthStatusResult.NeedsLogin`, persisted as
   `TokenState.NeedsLogin`, and the new `oidcauth:reauth-required` event
   (`EventReauthRequired`). The refused token is never presented again, the
-  access token is returned until it expires and not after, `Login` clears the
+  access token is returned while it is valid and not after, `Login` clears the
   state, and when grace runs out the refresh loop ends the session and emits
   `oidcauth:session-expired` once, after a restart too. A superseded refusal
   still parks; an inconclusive one also leads to `NeedsLogin`; a store that
@@ -383,7 +390,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Documentation: architecture, how-it-works, IdP setup guides, mobile
   deep-linking guide.
 
-[Unreleased]: https://github.com/GyldendalDigital/go-pkceflow/compare/v0.9.1-beta.1...HEAD
+[Unreleased]: https://github.com/GyldendalDigital/go-pkceflow/compare/v0.10.0-beta.1...HEAD
+[v0.10.0-beta.1]: https://github.com/GyldendalDigital/go-pkceflow/compare/v0.9.1-beta.1...v0.10.0-beta.1
 [v0.9.1-beta.1]: https://github.com/GyldendalDigital/go-pkceflow/compare/v0.9.0-beta.11...v0.9.1-beta.1
 [v0.9.0-beta.11]: https://github.com/GyldendalDigital/go-pkceflow/compare/v0.9.0-beta.10...v0.9.0-beta.11
 [v0.9.0-beta.10]: https://github.com/GyldendalDigital/go-pkceflow/compare/v0.9.0-beta.9...v0.9.0-beta.10
